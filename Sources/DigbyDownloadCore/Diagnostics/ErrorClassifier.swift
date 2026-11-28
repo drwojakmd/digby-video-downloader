@@ -51,6 +51,27 @@ public enum ErrorClassifier {
             return f(.privateMedia, "This video is private",
                      "Its owner has limited who can watch it. If you can watch it while signed in, use your browser’s sign-in for this site.")
         }
+        if lower.contains("subscribers only") || lower.contains("use --username") || lower.contains("premium members") || lower.contains("purchase") && lower.contains("to watch") {
+            return f(.loginRequired, "This is for subscribers",
+                     "The site only plays it for paying or signed-in members. If you are one, Digby can use your browser’s sign-in for this site.")
+        }
+        if lower.contains("unable to connect to proxy") || lower.contains("httpconnectionpool(host='127.0.0.1'") || lower.contains("proxyerror")
+            || lower.contains("remotedisconnected") || lower.contains("connection aborted") {
+            return f(.network, "The connection dropped on the way",
+                     "Your network’s proxy or VPN closed the connection before the site answered. Digby tried again; if it keeps happening, reconnect the VPN or try another server.",
+                     retry: true)
+        }
+        if lower.range(of: #"http error 5\d\d"#, options: .regularExpression) != nil || lower.contains("bad gateway") || lower.contains("service unavailable") || lower.contains("service temporarily") {
+            return f(.network, "The site’s server is having trouble",
+                     "The site answered with a server error (it’s their problem, not yours). This usually passes; try again in a few minutes.",
+                     retry: true)
+        }
+        if lower.contains("certificate_verify_failed") || lower.contains("certificate verify failed") || lower.contains("unexpected_eof_while_reading")
+            || lower.contains("ssl: ") || lower.contains("sslerror") {
+            return f(.network, "A secure connection couldn’t be made",
+                     "The site’s secure connection failed part-way. This is usually the network in between (a VPN or proxy) or a problem with the site’s certificate. Try again, or try another network.",
+                     retry: true)
+        }
         if lower.contains("sign in") || lower.contains("login required") || lower.contains("log in") || lower.contains("members-only")
             || lower.contains("--cookies") || lower.contains("requires authentication") || lower.contains("age-restricted") || lower.contains("confirm your age") {
             return f(.loginRequired, "You need to be signed in",
@@ -105,6 +126,12 @@ public enum ErrorClassifier {
         }
         if lower.contains("unable to extract") || lower.contains("unable to download webpage") || lower.contains("please report this issue")
             || lower.contains("no video formats found") || lower.contains("keyerror") || lower.contains("regexnotfound") {
+            return f(.outdatedExtractor, "The website seems to have changed",
+                     "The page works differently than the extraction engine expects. This happens every few weeks; an engine update usually fixes it.",
+                     retry: true, update: true)
+        }
+        if lower.contains("nonetype") || lower.contains("list index out of range") || lower.contains("not subscriptable") || lower.contains("an extractor error has occurred")
+            || lower.contains("failed to parse json") || lower.contains("has no m3u header") {
             return f(.outdatedExtractor, "The website seems to have changed",
                      "The page works differently than the extraction engine expects. This happens every few weeks; an engine update usually fixes it.",
                      retry: true, update: true)

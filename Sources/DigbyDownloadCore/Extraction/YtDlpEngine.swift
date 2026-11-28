@@ -59,6 +59,62 @@ public struct YtDlpEngine: Sendable {
 
     /// Reads a link: one video, or the list of a playlist/channel (entries listed quickly, analysed when chosen).
     public func analyse(_ url: URL, cancel: CancelToken? = nil, extraArguments: [String] = []) async throws -> AnalysisResult {
+        do { return try await analyseDirect(url, cancel: cancel, extraArguments: extraArguments) }
+        catch let f as Failure {
+            guard extraArguments.isEmpty, cancel?.isCancelled != true else { throw f }
+            // A dropped connection (common on VPNs): one quiet retry before telling anyone.
+            if f.kind == .network {
+                Log.write("network blip; retrying once")
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if let r = try? await analyseDirect(url, cancel: cancel) { return r }
+            }
+            // Some sites refuse programs by how their connection looks, not who they are: ask again looking like a browser.
+            if Self.browserLookMightHelp(f) {
+                Log.write("retrying as a browser connection")
+                if var r = try? await analyseDirect(url, cancel: cancel, extraArguments: Self.browserLook) {
+                    if case .single(var m) = r { m.route = "browser-look"; m.engineArguments = Self.browserLook; r = .single(m) }
+                    return r
+                }
+            }
+            // A page the engine doesn't know: look for the media the page itself plainly offers.
+            if Self.pageScanMightHelp(f), let found = try? await scanPage(url, cancel: cancel) { return found }
+            throw f
+        }
+    }
+
+    /// yt-dlp's built-in browser impersonation (same TLS and headers as Chrome). Not a sign-in, and not a bot-check solver.
+    static let browserLook = ["--impersonate", "chrome"]
+    public static func browserLookMightHelp(_ f: Failure) -> Bool {
+        let d = f.detail.lowercased()
+        return f.kind == .blocked || d.contains("impersonat") || (f.kind == .unknown && d.contains("http error 4"))
+    }
+    public static func pageScanMightHelp(_ f: Failure) -> Bool {
+        [.unsupportedSite, .outdatedExtractor, .unknown, .unsupportedFormat].contains(f.kind)
+    }
+
+    /// Digby's page scanner (`PageScanner`): read the page's HTML, then give the engine the best media it names.
+    func scanPage(_ url: URL, cancel: CancelToken?) async throws -> AnalysisResult? {
+        guard let page = await PageScanner.fetch(url), !PageScanner.redirectedHome(from: url, to: page.finalURL) else { return nil }
+        let candidates = PageScanner.scan(html: page.html, base: page.finalURL).prefix(4)
+        Log.write("page scan found \(candidates.count) candidates")
+        for c in candidates {
+            if cancel?.isCancelled == true { throw ErrorClassifier.cancelled() }
+            // A player embedded from a known site is read as that site (its own sign-in applies); a bare stream gets the page as referer.
+            let extra = c.source == .embed && !PageScanner.hasMediaExtension(c.url.absoluteString) ? [] : ["--referer", page.finalURL.absoluteString]
+            guard case .single(var m)? = try? await analyseDirect(c.url, cancel: cancel, extraArguments: extra),
+                  m.formats.contains(where: { $0.hasVideo || $0.hasAudio }) else { continue }
+            m.engineURL = c.url; m.engineArguments = extra; m.webpageURL = url; m.route = "page-scan"
+            // Name it after the page it came from, not the file or the video host.
+            if c.source != .embed {
+                if let t = PageScanner.title(html: page.html) { m.title = t }
+                m.site = SiteKey.of(url) ?? url.host ?? m.site
+            }
+            return .single(m)
+        }
+        return nil
+    }
+
+    func analyseDirect(_ url: URL, cancel: CancelToken? = nil, extraArguments: [String] = []) async throws -> AnalysisResult {
         guard tools.available else { throw failure(.missingEngine, "The download engines aren’t installed yet", "Digby is setting them up; try again in a moment.") }
         Log.write("analyse \(url.absoluteString)")
         var refresh = false, r: ProcessResult, browserFallback: Browser? = nil
@@ -95,6 +151,7 @@ public struct YtDlpEngine: Sendable {
         }
         var result = try YtDlpDecoder.decode(Data(r.stdout.utf8))
         if case .single(var m) = result {
+            if browserFallback != nil { m.route = "browser-sign-in" }
             m = await FormatInspector(ffprobe: tools.ffprobe).fillUnknownCodecs(m)
             // YouTube sometimes answers with only a combined low-resolution file (no separate streams).
             if SignInSite.site(for: url) == .youtube, !m.formats.contains(where: { $0.hasVideo && !$0.hasAudio }) {
@@ -156,10 +213,10 @@ public struct FormatInspector: Sendable {
     func probe(_ url: URL, headers: [String: String] = [:]) async -> ProbeResult? {
         var handle: RunningProcess?
         let timer = DispatchWorkItem { handle?.cancel(grace: 1) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: timer)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: timer)   // a slow server shouldn’t hold up the whole analysis (Tests/compat)
         defer { timer.cancel() }
         guard let r = try? await ProcessRunner.run(ffprobe, ["-v", "error", "-print_format", "json", "-show_streams", "-show_format",
-                                                              "-rw_timeout", "15000000"] + SystemNetwork.ffmpegNetworkOptions
+                                                              "-rw_timeout", "8000000"] + SystemNetwork.ffmpegNetworkOptions
                                                               + Self.headerOptions(headers) + [url.absoluteString],
                                                     started: { handle = $0 }),
               r.succeeded, let j = try? JSONSerialization.jsonObject(with: Data(r.stdout.utf8)) as? [String: Any] else { return nil }

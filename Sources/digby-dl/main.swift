@@ -234,6 +234,55 @@ case "analyse", "download":
         } catch let f as Failure { fail("\(f.title). \(f.explanation)" + (f.detail.isEmpty ? "" : "\n  detail: \(f.detail.prefix(500))")) }
         catch { fail("\(error)") }
     }
+case "probe":
+    // Compatibility check (Tests/compat): read the link exactly as the app does, pick the default plan, and time the
+    // first bytes of the chosen stream. Prints one JSON object; downloads nothing beyond 64 KB.
+    guard let s = args.first, let url = URL(string: s) else { fail("give a link", kind: "usage") }
+    let t0 = Date()
+    var out: [String: Any] = ["url": s]
+    do {
+        let r = try await YtDlpEngine().analyse(url)
+        out["analyseSeconds"] = Date().timeIntervalSince(t0)
+        switch r {
+        case .collection(let c): out["ok"] = true; out["result"] = "playlist"; out["entries"] = c.entries.count
+        case .single(let m):
+            let cat = FormatCatalogue(m)
+            out["result"] = "single"; out["route"] = m.route; out["site"] = m.site; out["title"] = String(m.title.prefix(80))
+            out["formats"] = m.formats.count; out["videoStreams"] = cat.video.count; out["audioStreams"] = cat.audio.count
+            out["maxHeight"] = m.formats.compactMap(\.height).max() ?? 0; out["drmExcluded"] = cat.excludedDRM
+            out["protocols"] = Array(Set(m.formats.compactMap(\.protocolName))).sorted()
+            // As the app's makeAnalysis does: if the usual choices don't fit, take the first alternative that works.
+            var plan: DownloadPlan?
+            switch FormatSelector.select(cat, Choices(), playback: playback) {
+            case .ready(let p): plan = p
+            case .unsatisfiable(_, let alts):
+                let works = alts.compactMap { a in FormatSelector.select(cat, a.choices, playback: playback).plan.map { (a, $0) } }
+                plan = (works.first { !$0.0.choices.convertPicture } ?? works.first)?.1
+            }
+            out["ok"] = plan != nil
+            if let plan {
+                out["plan"] = plan.chips(catalogue: cat).joined(separator: " · ")
+                let first = plan.formatExpression.split(separator: "+").first.map(String.init)
+                if let f = m.formats.first(where: { $0.id == first }), let su = f.streamURL {
+                    var req = URLRequest(url: su, timeoutInterval: 30)
+                    req.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
+                    for (k, v) in f.httpHeaders { req.setValue(v, forHTTPHeaderField: k) }
+                    if req.value(forHTTPHeaderField: "Referer") == nil { req.setValue(m.webpageURL.absoluteString, forHTTPHeaderField: "Referer") }
+                    let t1 = Date()
+                    if let (d, resp) = try? await URLSession.shared.data(for: req) {
+                        out["ttfbMs"] = Int(Date().timeIntervalSince(t1) * 1000); out["firstBytes"] = d.count
+                        out["streamStatus"] = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    } else { out["streamStatus"] = -1 }
+                }
+            } else { out["error"] = ["kind": "notAvailable", "title": "No playable plan"] }
+        }
+    } catch let f as Failure {
+        out["ok"] = false; out["analyseSeconds"] = Date().timeIntervalSince(t0)
+        out["error"] = ["kind": f.kind.rawValue, "title": f.title, "detail": String(f.detail.prefix(600))]
+    } catch { out["ok"] = false; out["error"] = ["kind": "unknown", "title": "\(error)"] }
+    out["totalSeconds"] = Date().timeIntervalSince(t0)
+    emit(out)
+
 default:
     fail("unknown command \(command)")
 }

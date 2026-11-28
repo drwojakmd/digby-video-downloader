@@ -86,6 +86,12 @@ public enum YtDlpDecoder {
         // "unknown, to be inspected" rather than "no picture".
         if vcodec == nil && !videoKnownAbsent && ((w ?? 0) > 0 || (h ?? 0) > 0 || videoExts.contains(ext)) { vcodec = "unknown" }
         if acodec == nil && !audioKnownAbsent && (vcodec == "unknown" || audioExts.contains(ext)) { acodec = "unknown" }
+        // A whole file or stream that names its picture codec but says nothing at all about sound (Daily Mail and other
+        // smaller players): most such files have sound, so inspect rather than assume silence.
+        if vcodec != nil && vcodec != "unknown" && acodec == nil && !audioKnownAbsent && f["acodec"] == nil
+            && ["https", "http", "m3u8_native", "m3u8"].contains(f["protocol"] as? String ?? "") { acodec = "unknown" }
+        // HLS sound renditions (Apple's own examples, Bitmovin, many broadcasters): "no picture", sound not described.
+        if videoKnownAbsent && acodec == nil && !audioKnownAbsent && (f["protocol"] as? String ?? "").hasPrefix("m3u8") { acodec = "unknown" }
         if vcodec == nil && acodec == nil { return nil }   // images, storyboards
         let size = int64(f["filesize"]), approx = int64(f["filesize_approx"])
         let tbr = num(f["tbr"]), vbr = num(f["vbr"]), abr = num(f["abr"])

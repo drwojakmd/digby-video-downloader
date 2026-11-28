@@ -29,6 +29,8 @@ public struct MediaInfo: Sendable, Hashable, Identifiable {
     /// headers/cookies the page's player used. Not saved anywhere.
     public var engineURL: URL? = nil
     public var engineArguments: [String] = []
+    /// How the page was read: "engine" (directly), "browser-sign-in", "generic" (forced generic reader), "page-scan" (Digby's own scanner).
+    public var route: String = "engine"
 
     public init(id: String, webpageURL: URL, title: String, uploader: String? = nil, site: String, duration: Double? = nil,
                 uploadDate: Date? = nil, description: String? = nil, thumbnailURL: URL? = nil, formats: [MediaFormat],

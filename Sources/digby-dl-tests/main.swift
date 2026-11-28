@@ -710,5 +710,48 @@ do {
     try? fm.removeItem(at: root)
 }
 
+// Page scanner (Tests/compat): media an ordinary page plainly offers.
+do {
+    let base = URL(string: "https://example.org/news/story.html")!
+    let html = """
+    <html><head><title>Story &amp; clip</title><meta content="https://cdn.example.org/og.mp4" property="og:video">
+    <script type="application/ld+json">{"@type":"VideoObject","contentUrl":"https:\\/\\/cdn.example.org\\/ld.m3u8"}</script></head>
+    <body><video controls src="/media/tag.webm"><source src='/media/alt.mp4' type="video/mp4"></video>
+    <iframe src="https://www.youtube.com/embed/aqz-KE-bpKQ?rel=0"></iframe><iframe src="https://ads.example.org/banner.html"></iframe>
+    <video src="blob:https://example.org/123"></video>
+    <script>player.setup({file:"https://cdn.example.org/js/master.m3u8?token=1"}); var ad="https://doubleclick.net/x.mp4";</script></body></html>
+    """
+    let c = PageScanner.scan(html: html, base: base).map(\.url.absoluteString)
+    check(c.first == "https://cdn.example.org/og.mp4", "scanner: the page's own og:video comes first")
+    check(c.contains("https://cdn.example.org/ld.m3u8"), "scanner: JSON-LD contentUrl (escaped slashes)")
+    check(c.contains("https://example.org/media/tag.webm") && c.contains("https://example.org/media/alt.mp4"), "scanner: <video> and <source>, relative to the page")
+    check(c.contains("https://www.youtube.com/embed/aqz-KE-bpKQ?rel=0"), "scanner: embedded player from a known site")
+    check(c.contains("https://cdn.example.org/js/master.m3u8?token=1"), "scanner: stream address in a script")
+    check(!c.contains { $0.contains("banner") || $0.contains("doubleclick") || $0.hasPrefix("blob:") }, "scanner: no ads, unknown iframes or blob addresses")
+    check(Set(c).count == c.count, "scanner: no duplicates")
+    check(PageScanner.title(html: html) == "Story & clip", "scanner: page title for naming")
+    check(PageScanner.title(html: "<title>Can&#x27;t Stop &#9917; &amp; more</title>") == "Can’t Stop ⚽ & more".replacingOccurrences(of: "’", with: "'"), "scanner: numeric entities in titles")
+    check(PageScanner.redirectedHome(from: URL(string: "https://fox.com/watch/abc123")!, to: URL(string: "https://www.fox.com/")!), "scanner: a link sent to the home page isn't scanned")
+    check(!PageScanner.redirectedHome(from: URL(string: "https://x.org/v/1")!, to: URL(string: "https://x.org/video/1-title")!), "scanner: an ordinary redirect is fine")
+    check(PageScanner.scan(html: "<p>no media</p>", base: base).isEmpty, "scanner: nothing found on a page without media")
+    let blocked = Failure(kind: .blocked, title: "", explanation: "", retryable: true, suggestsEngineUpdate: true, detail: "ERROR: HTTP Error 403: Forbidden")
+    let captcha = Failure(kind: .botCheck, title: "", explanation: "", retryable: false, suggestsEngineUpdate: false, detail: "ERROR: Cloudflare challenge")
+    check(YtDlpEngine.browserLookMightHelp(blocked) && !YtDlpEngine.browserLookMightHelp(captcha), "browser look: tried on 403, never on an are-you-human check")
+    check(YtDlpEngine.pageScanMightHelp(ErrorClassifier.classify(stderr: "ERROR: Unsupported URL: https://x.org/")), "scanner: tried on unsupported pages")
+    check(!YtDlpEngine.pageScanMightHelp(ErrorClassifier.classify(stderr: "ERROR: This video is DRM protected")), "scanner: never tried on copy-protected media")
+    check(ErrorClassifier.classify(stderr: "ERROR: [antenna:watch] 1: Unable to download webpage: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed").kind == .network, "classifier: broken secure connection is the network, not a changed site")
+    check(ErrorClassifier.classify(stderr: "ERROR: [soop] 1: This VOD is for subscribers only. Use --username and --password").kind == .loginRequired, "classifier: subscribers-only needs sign-in")
+    let hls = try! YtDlpDecoder.decode(Data(#"{"id":"m","title":"m","webpage_url":"https://x.org/m.m3u8","formats":[{"format_id":"aud1","ext":"mp4","vcodec":"none","protocol":"m3u8_native","url":"https://x.org/a.m3u8"},{"format_id":"v","ext":"mp4","vcodec":"avc1.64002a","acodec":"none","width":1920,"height":1080,"protocol":"m3u8_native","url":"https://x.org/v.m3u8"}]}"#.utf8))
+    check(ErrorClassifier.classify(stderr: "ERROR: [x] 1: Unable to download webpage: ('Unable to connect to proxy', RemoteDisconnected('Remote end closed connection'))").kind == .network, "classifier: proxy drop is the network")
+    check(ErrorClassifier.classify(stderr: "ERROR: [x] 1: Unable to download JSON metadata: HTTP Error 502: Bad Gateway").kind == .network, "classifier: 5xx is the site's server")
+    check(ErrorClassifier.classify(stderr: "ERROR: 'NoneType' object is not subscriptable").kind == .outdatedExtractor, "classifier: engine crash on a page means the page changed")
+    let dm = try! YtDlpDecoder.decode(Data(#"{"id":"d","title":"d","webpage_url":"https://x.org/d","formats":[{"format_id":"https-712","ext":"mp4","vcodec":"H264","width":640,"height":360,"protocol":"https","url":"https://x.org/d.mp4"},{"format_id":"yt","ext":"mp4","vcodec":"avc1","acodec":"none","width":640,"height":360,"protocol":"https","url":"https://x.org/v.mp4"}]}"#.utf8))
+    if case .single(let dmm) = dm {
+        check(dmm.formats.first { $0.id == "https-712" }?.audioCodecName == "unknown", "decoder: a file silent about its sound is inspected, not assumed silent")
+        check(dmm.formats.first { $0.id == "yt" }?.hasAudio == false, "decoder: \"acodec: none\" still means no sound")
+    } else { check(false, "decoder: undescribed sound") }
+    if case .single(let hm) = hls { check(hm.formats.contains { $0.id == "aud1" && $0.hasAudio && !$0.hasVideo }, "decoder: HLS sound rendition without codec kept as sound") } else { check(false, "decoder: HLS master") }
+}
+
 print(failures == 0 ? "✓ all \(passed) checks passed" : "\(failures) failed, \(passed) passed")
 exit(failures == 0 ? 0 : 1)
