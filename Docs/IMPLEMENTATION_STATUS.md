@@ -3,6 +3,14 @@
 _Last updated: 2026-11-15 — **1.1.0 ready for full testing (release fixes in Round 8 below; manual checklist in `TESTING.md`); 1.0.0: all seven phases complete.** Built, tested, packaged (DMG), committed
 locally. Not yet published (needs your go-ahead: public GitHub repository, release, website)._
 
+## Compatibility stress test (2026-11-29, branch `compat-stress-test`)
+| Area | State | Evidence |
+|---|---|---|
+| **Corpus and harness** | `Tests/compat/`: 1,334 public links on 818 sites (hand-picked pages plus up to 3 test videos per engine extractor). `run_compat.py` drives `digby-dl probe` politely and resumably; `report.py` compares runs by category. | `Tests/compat/README.md` |
+| **Result** | 449/1334 (33.7%) → 509/1334 (38.2%) on the China VPN. Median analysis 5.6 s, first byte ~1 s. | `Tests/compat/REPORT-2026-11.md` |
+| **Fixes** | Page scanner for pages the engine doesn't know (meta tags, structured data, `<video>`/`<source>`, known embeds, stream links in scripts; skips pages redirected home): +39. One browser-look retry on 403/blocked (never bot checks): +8. One retry on network drops. Silent HLS and missing-audio-codec formats kept. New plain-English causes (subscribers-only, proxy drops, 5xx, SSL, engine crashes). | 399 unit checks (33 new) |
+| **Not fixable here** | ~190 deleted test videos, ~250 stale engine tests, ~100 VPN 403s, ~150 network drops; sign-in, geo-blocked and DRM content by design. Open: whether to try browser impersonation on Cloudflare's passive check. | report |
+
 ## Engine freshness and site success (2026-11-16)
 | Area | State | Evidence |
 |---|---|---|
