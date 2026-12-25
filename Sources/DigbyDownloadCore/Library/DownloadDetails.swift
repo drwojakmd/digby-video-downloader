@@ -50,6 +50,12 @@ public struct DownloadDetails: Codable, Sendable, Hashable, Identifiable {
     public var completedAt: Date?
     /// Made smaller by Digby Video Compressor afterwards (nil: never sent there). Older saved details lack it.
     public var compression: CompressionRecord? = nil
+    /// Whether it's the video you meant, when Digby couldn't be certain by itself.
+    public var match: MatchCheck? = nil
+    /// How the video was found (`MediaInfo.route`).
+    public var route: String? = nil
+    /// Things the play-through noticed ("The sound was silent everywhere Digby listened").
+    public var healthWarnings: [String]? = nil
 
     public static func make(catalogue c: FormatCatalogue, choices ch: Choices, plan p: DownloadPlan) -> DownloadDetails {
         let m = c.media
@@ -81,16 +87,18 @@ public struct DownloadDetails: Codable, Sendable, Hashable, Identifiable {
         if let to = p.translateTo { rows.append(Choice(label: "Translated into", value: Languages.name(to) + " (on this Mac)")) }
         if let clip = p.clip { rows.append(Choice(label: "Part", value: clip.label + (clip.exact ? ", exact cut" : ", quick cut"))) }
         if ch.manualVideoID != nil || ch.manualAudioID != nil { rows.append(Choice(label: "Streams", value: "Picked by hand")) }
-        return DownloadDetails(title: m.title, uploader: m.uploader, site: m.site, pageURL: m.webpageURL, duration: m.duration,
+        var d = DownloadDetails(title: m.title, uploader: m.uploader, site: m.site, pageURL: m.webpageURL, duration: m.duration,
                                uploadDate: m.uploadDate, description: m.description.map { String($0.prefix(600)) }, thumbnail: m.thumbnailURL,
                                offered: offered, soundLanguages: langs, subtitles: subs, chapters: m.chapterCount, formatCount: m.formats.count,
                                choices: rows, chips: p.chips(catalogue: c), streams: p.formatExpression, expectedBytes: p.size?.bytes,
                                expectedExact: p.size?.isExact ?? false, notes: p.notes, converted: p.convertsAnything,
                                verified: nil, file: nil, bytes: nil, completedAt: nil)
+        d.route = m.route
+        return d
     }
 
     public mutating func finish(_ o: DownloadOutcome) {
-        verified = o.report.summary; file = o.file; bytes = o.bytes; completedAt = Date()
+        verified = o.report.summary; file = o.file; bytes = o.bytes; completedAt = Date(); healthWarnings = o.healthWarnings.isEmpty ? nil : o.healthWarnings
     }
 }
 

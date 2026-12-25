@@ -29,6 +29,10 @@ public struct MediaInfo: Sendable, Hashable, Identifiable {
     /// headers/cookies the page's player used. Not saved anywhere.
     public var engineURL: URL? = nil
     public var engineArguments: [String] = []
+    /// Why this might not be the video you meant (several were on the page), in plain words. Nil: the link itself names this video.
+    public var doubt: String? = nil
+    /// The site's own complete file was opened and has no sound: the video is silent, rather than its sound being missed.
+    public var silentAtSource: Bool = false
     /// How the page was read: "engine" (directly), "browser-sign-in", "generic" (forced generic reader), "page-scan" (Digby's own scanner).
     public var route: String = "engine"
 

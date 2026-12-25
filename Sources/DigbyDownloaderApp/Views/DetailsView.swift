@@ -123,6 +123,7 @@ struct DetailsView: View {
             SectionLabel("What you got", systemImage: "checkmark.seal")
             if let v = details.verified, let f = details.file {
                 InfoRow("Checked: \(v)", systemImage: "checkmark.seal.fill", tint: Brand.good)
+                ForEach(details.healthWarnings ?? [], id: \.self) { InfoRow($0, systemImage: "exclamationmark.triangle", tint: Brand.warn) }
                 HStack {
                     Text(f.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")).font(.caption.monospaced()).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)

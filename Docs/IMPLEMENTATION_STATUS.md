@@ -1,7 +1,29 @@
 # Implementation status
 
-_Last updated: 2026-11-15 — **1.1.0 ready for full testing (release fixes in Round 8 below; manual checklist in `TESTING.md`); 1.0.0: all seven phases complete.** Built, tested, packaged (DMG), committed
+_Last updated: 2026-12-23 (1.2.1, below). Earlier: 2026-11-15 — **1.1.0 ready for full testing (release fixes in Round 8 below; manual checklist in `TESTING.md`); 1.0.0: all seven phases complete.** Built, tested, packaged (DMG), committed
 locally. Not yet published (needs your go-ahead: public GitHub repository, release, website)._
+
+## 1.2.1: first round from the Trouble Log (2026-12-25)
+| Area | State | Evidence |
+|---|---|---|
+| **Posts with several videos** | Videos sharing one link (X) are told apart by a numbered link and read with the engine's `--playlist-items`. Before: "This entry is itself a playlist". | Both videos of the logged post download with sound (0:17 and 2:23) |
+| **Silent originals** | `MediaInfo.silentAtSource`: set only when the site's complete file was opened and has no sound. Saved as picture only, with a note; not logged as missing sound. | Both logged notes; the three X links from 1.2.0 still arrive with sound |
+| **Check These Links Again** | Trouble Log ⋯ menu, and `digby-dl troubles --retry [links]`: reads links again without downloading. | 7 of 7 links from both rounds read; the menu item itself not clicked by hand |
+| **Routine** | `Docs/IMPROVING.md`: how a round works, with a table of past rounds. | |
+
+445 checks pass (10 new).
+
+## 1.2.0: right video, with sound, and a Trouble Log (2026-12-23, shipped together with 1.2.1)
+| Area | State | Evidence |
+|---|---|---|
+| **X videos lost their sound** | Cause: X's separate sound streams sometimes couldn't be used, and a silent stream with no stated frame rate (assumed 30) then outranked the complete 24/25 fps MP4s, so the only thing left to offer was picture without sound. `FormatSelector` now prefers complete files with sound and never picks a silent stream by itself. | Reproduced with 1.1.1 on 2 of the 3 reported links; all 3 download with H.264 + AAC |
+| **Substack notes gave the wrong video** | Cause: Digby found the video by playing the page, which also loads neighbouring notes' videos. `Extraction/SubstackNote.swift` asks Substack's public note address (no cookies) which video belongs to that note. A note with none says so instead of guessing. | 3 notes: lengths and shapes match Substack's own data; a 10 s clip of one has picture and sound |
+| **Download All** | Find the Video shows one row per video (its streams grouped by `CaughtVideo.swift`), with a picture and length, plus Download All, Download Now and Choose Quality. | Live note page: 6+ streams → 2 videos, both downloaded |
+| **Check after every download** | `Download/HealthCheck.swift` decodes three short samples: broken picture or silent sound is flagged. When Digby had to guess between videos, Downloaded asks "Is this the right video?"; No logs it and opens the way to the right one. | Good and silent files; live 3-video page asked; "No" run end to end |
+| **Trouble Log** | New sidebar page, filled by failures, workarounds, missing sound and wrong videos; earlier failures start it. Edit, add, mark fixed, Copy for AI (a to-do list, with or without links). `digby-dl troubles [--all] [--json]` prints it. Kept in `Trouble log.json`; secret-looking parts of links are removed; nothing is sent. | Unit checks; seeding, logging and the command run in isolation |
+
+435 checks pass (36 new). Limits: the check can't know what you meant, only when it had to guess; it doesn't recognise content.
+Not yet clicked through by hand.
 
 ## Compatibility stress test (2026-11-29, branch `compat-stress-test`)
 | Area | State | Evidence |

@@ -67,6 +67,23 @@ enum MockData {
                           date: now.addingTimeInterval(-day * 40), file: nil,
                           kind: .videoAndAudio, detail: "Private video", bytes: 0, succeeded: false),
         ]
+        do {   // one download Digby wasn't sure about, and a few troubles
+            var ch = Choices(); ch.resolution = .tier(.p1080)
+            let cat = FormatCatalogue(SampleMedia.video)
+            if let p = FormatSelector.select(cat, ch, playback: m.playback).plan {
+                m.history[1].details = DownloadDetails.make(catalogue: cat, choices: ch, plan: p)
+                m.history[1].details?.match = MatchCheck(answer: .ask, reason: "The page was showing 3 videos, and Digby picked the most likely one.")
+            }
+            func t(_ site: String, _ path: String, _ p: TroubleEntry.Problem, _ s: String, _ d: String = "", count: Int = 1, ago: Double, status: TroubleEntry.Status = .open) -> TroubleEntry {
+                var e = TroubleEntry(site: site, link: URL(string: "https://\(site)/\(path)"), title: "Sample clip", problem: p, status: status, summary: s, detail: d,
+                                     date: now.addingTimeInterval(-ago), appVersion: "1.2.0", engineVersion: "2026.10.26")
+                e.count = count; return e
+            }
+            m.mockTroubles = [t("example.org", "note/c-1", .wrongVideo, "Digby downloaded a different video from the page.", "The page was showing 5 videos.", count: 3, ago: 600),
+                              t("video.example.com", "watch/22", .missingSound, "Digby found the picture but no sound.", ago: 4_000),
+                              t("rumble.com", "v1", .cantRead, "The site wants to check you’re human", "ERROR: HTTP Error 403: Forbidden", count: 2, ago: 90_000),
+                              t("vimeo.com", "1", .cantRead, "The site blocked the connection", ago: 200_000, status: .worksNow)]
+        }
         m.engines = [
             EngineStatus(name: "yt-dlp", role: "Finds and downloads the video on each website", installed: "2026.10.26",
                          latest: "2026.10.26", state: .upToDate, lastChecked: now.addingTimeInterval(-3_600)),

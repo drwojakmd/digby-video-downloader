@@ -4,6 +4,7 @@
 //   digby-dl analyse <url> [choices…]
 //   digby-dl download <url> [choices…] [--to DIR] [--name TEMPLATE]
 //   digby-dl version
+//   digby-dl troubles [--all] [--json]   the Trouble Log, as a to-do list for improving Digby
 //
 // --json (analyse, download, version): one JSON object per line, for other apps:
 //   {"event":"analysed","title","site","uploader","duration","webpage"}  {"event":"phase","text"}
@@ -228,12 +229,37 @@ case "analyse", "download":
                 }
             }
             print("✓ \(out.file.path)\n  \(Fmt.bytes(out.bytes)) · checked: \(out.report.summary)")
+            for w in out.warnings { print("  note: \(w)") }
             for s in out.subtitleFiles { print("  subtitles: \(s.lastPathComponent)") }
             print(String(format: "  total %.1f s", Date().timeIntervalSince(started)))
         } catch let f as Failure where token.isPaused { print("⏸ paused; partial data kept in .digby-download-\(workID ?? "?")") ; _ = f
         } catch let f as Failure { fail("\(f.title). \(f.explanation)" + (f.detail.isEmpty ? "" : "\n  detail: \(f.detail.prefix(500))")) }
         catch { fail("\(error)") }
     }
+case "troubles":
+    // digby-dl troubles [--all] [--json]: the Trouble Log as a to-do list (Markdown), or as raw entries.
+    // --retry [links…]: read each logged link (or the links given) again, downloading nothing, and say which work now. Changes nothing.
+    let retry = flag("--retry")
+    let everything = flag("--all"), list = TroubleLog().all().filter { everything || $0.status == .open }
+    if retry {
+        let given = args.compactMap { URL(string: $0) }.filter { $0.scheme?.hasPrefix("http") == true }
+        let todo = given.isEmpty ? list : given.map { TroubleEntry(site: SiteKey.of($0) ?? "?", link: $0, problem: .cantRead, summary: "") }
+        var works = 0
+        for e in todo {
+            let mark: String, why: String
+            switch await TroubleLog.recheck(e) {
+            case .works(let s): works += 1; (mark, why) = ("✓ works", s)
+            case .stillFails(let s): (mark, why) = ("✗ still fails", s)
+            case .needsYou(let s): (mark, why) = ("? can't tell", s)
+            }
+            print("\(mark)  \(e.link?.absoluteString ?? e.site)  \(e.problem == .cantRead && !given.isEmpty ? "" : "[\(e.problem.label)] ")\(why)")
+        }
+        print("\(works) of \(todo.count) work now")
+    } else if jsonMode {
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
+        for e in list { if let d = try? enc.encode(e) { print(String(decoding: d, as: UTF8.self)) } }
+    } else { print(TroubleLog.brief(list, appVersion: list.first?.appVersion ?? "dev", engineVersion: await deps.installed()[.ytdlp]?.version)) }
+
 case "probe":
     // Compatibility check (Tests/compat): read the link exactly as the app does, pick the default plan, and time the
     // first bytes of the chosen stream. Prints one JSON object; downloads nothing beyond 64 KB.

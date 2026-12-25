@@ -44,6 +44,14 @@ public enum SystemNetwork {
         return file
     }
 
+    /// The same certificates for the pieces of a stream: FFmpeg doesn't pass `-ca_file` on from a playlist to its segments,
+    /// so without this every HLS check fails and a normal sound track looks like an unknown one.
+    public static var ffmpegEnvironment: [String: String] {
+        var e = ProcessInfo.processInfo.environment
+        if let b = trustBundle() { e["SSL_CERT_FILE"] = b.path }
+        return e
+    }
+
     /// FFmpeg/FFprobe options for network input.
     public static var ffmpegNetworkOptions: [String] {
         var o: [String] = []

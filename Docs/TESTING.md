@@ -67,6 +67,12 @@ DMG to also check the first-launch step). Tick each one; anything that fails goe
       Settings → Privacy lists the site; Don't Allow / Ask Again work.
 - [ ] Closing the Find the Video window stops all sound.
 
+**New in 1.2.0**
+- [ ] An X video downloads with sound; a Substack note gives its own video.
+- [ ] A page with several videos: Find the Video lists each once, with a picture; Download All gets them all.
+- [ ] "Is this the right video?" → Yes clears it; No opens the way to the right one and adds a Trouble Log entry.
+- [ ] Trouble Log: add, edit notes, change status, Copy for AI, Save as a File, Remove.
+
 **Mac integration**
 - [ ] ⌃⌥⌘D downloads the copied link; menu-bar icon; notifications (after turning them on); Dock count.
 - [ ] Browser button (Chrome/Brave) and the bookmark in Safari open the page in Digby.

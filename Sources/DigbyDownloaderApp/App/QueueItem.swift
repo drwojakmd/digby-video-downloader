@@ -33,6 +33,10 @@ import DigbyDownloadCore
         case unplanned(url: URL, choices: Choices, playlist: String?, index: Int)
     }
     var work: Work?
+    /// A stream caught on a page: read this instead of the page's link.
+    var caught: (stream: CaughtStream, page: CaughtPage)?
+    /// It came from a page's player (kept after a restart, when the stream itself has expired).
+    var wasCaught = false
     var token = CancelToken()
     var failure: Failure?
     var notes: [String] = []

@@ -39,7 +39,8 @@ Python, Xcode or the command line.
    no conversion*. If something can't be done exactly (say, 4K in a MOV file), Digby says so and offers alternatives.
    It never quietly gives you something lower or re-encodes the picture.
 5. **Paste more while you wait.** Every link opens as its own tab above the page; earlier ones keep going.
-6. **Download.** Every finished file is checked (right picture, sound, format and length) before it's called done.
+6. **Download.** Every finished file is checked (right picture, sound, format and length, and that it really plays)
+   before it's called done. If the page had several videos and Digby had to guess, it asks you whether it's the right one.
    **Compress with Digby** then hands it to Digby Video Compressor if you want it smaller, and **Details** shows the
    original (everything the site offered), what you chose, and what was checked, any time later from History.
 
@@ -48,7 +49,10 @@ Python, Xcode or the command line.
 Some sites block download programs, or hide their video in ways no engine understands yet. If you can watch it,
 Digby can usually still get it: choose **Find the Video on the Page** (or ⇧⌘F). The page opens in Digby's own
 browser; sign in or pass any check as you normally would, press play, and Digby catches the stream the player loads,
-then shows the usual choices.
+then shows the usual choices. If the page has several videos, **Download All** takes every one.
+
+The **Trouble Log** in the sidebar lists every link Digby struggled with. Add your own notes, then **Copy for AI** gives
+you a ready-made to-do list for whoever improves Digby next ([how that works](Docs/IMPROVING.md)). Nothing is sent from the app.
 
 ## Signed-in videos and VPNs
 

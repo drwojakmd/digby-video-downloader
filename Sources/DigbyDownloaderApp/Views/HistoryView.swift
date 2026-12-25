@@ -75,6 +75,10 @@ struct HistoryView: View {
             }
             .padding(.horizontal, 24).padding(.bottom, 12)
             Divider()
+            if project == nil, !model.toConfirm.isEmpty {
+                VStack(spacing: 8) { ForEach(model.toConfirm.prefix(2)) { ConfirmVideoCard(entry: $0) } }.padding(.horizontal, 24).padding(.vertical, 12)
+                Divider()
+            }
             if rs.isEmpty {
                 if let project, search.isEmpty, filter == .all {
                     ContentUnavailableView {
@@ -172,6 +176,8 @@ struct HistoryRow: View {
                 HStack(spacing: 6) {
                     Text(record.title).lineLimit(1)
                     if model.freshHistoryIDs.contains(record.id) { Chip("New", tint: Brand.dawn) }
+                    if record.details?.match?.answer == .wrong { Chip("Wrong video", tint: Brand.warn) }
+                    if let w = record.details?.healthWarnings, !w.isEmpty { Chip("Check it", systemImage: "exclamationmark.triangle", tint: Brand.warn).help(w.joined(separator: " ")) }
                     if let c = record.details?.compression {
                         Chip(c.chip, systemImage: "rectangle.compress.vertical", tint: c.tint)
                             .help(c.note ?? "Digby Video Compressor, \(c.setting)")
@@ -228,6 +234,7 @@ struct HistoryRow: View {
                     Divider()
                     Button("Copy Link") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(record.url.absoluteString, forType: .string) }
                     Button("Open Original Page") { NSWorkspace.shared.open(record.url) }
+                    if record.succeeded, record.details?.match?.answer != .wrong { Button("Wrong Video? Find the Right One…") { model.answerMatch(record, right: false) } }
                     if record.succeeded, record.kind != .audioOnly, fileExists, let f = record.file, model.compressorInstalled {
                         Button("Compress Now") { model.compressWithDigby(f, using: model.compressAfter) }
                         Button("Open in Digby Compressor") { model.compressWithDigby(f) }

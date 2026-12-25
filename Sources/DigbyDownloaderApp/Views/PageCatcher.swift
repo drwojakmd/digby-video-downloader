@@ -67,7 +67,57 @@ import DigbyDownloadCore
 
     init(url: URL) { startURL = url; currentURL = url }
 
-    var best: CaughtStream? { CaughtStream.best(streams) }
+    /// The videos on the page, each with all its streams, in the order they were noticed.
+    var videos: [CaughtVideo] { CaughtVideo.group(streams) }
+    /// The one to suggest: a full stream before a lone file or sound; among equals, the one the page showed first.
+    var bestVideo: CaughtVideo? { Self.ranked(videos).first }
+    var best: CaughtStream? { bestVideo?.best }
+    static func ranked(_ v: [CaughtVideo]) -> [CaughtVideo] {
+        v.enumerated().sorted { a, b in a.element.best.kind != b.element.best.kind ? a.element.best.kind < b.element.best.kind : a.offset < b.offset }.map(\.element)
+    }
+
+    /// A picture from inside each caught video (by stream), so you can recognise it.
+    var pictures: [String: NSImage] = [:]
+    private var peeked = Set<String>()
+    private var peekTask: Task<Void, Never>?
+    /// While the window is open: look inside each caught video, two at a time.
+    func startPeeking() {
+        guard peekTask == nil else { return }
+        peekTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let next = self.videos.filter { v in !v.isAudio && !v.streams.contains { self.peeked.contains($0.id) } }.prefix(2).map(\.best)
+                if next.isEmpty || self.pending > 0 { try? await Task.sleep(nanoseconds: 700_000_000); if next.isEmpty { continue } }
+                next.forEach { self.peeked.insert($0.id) }
+                let headers = ["User-Agent": Self.userAgent, "Referer": self.currentURL.absoluteString]
+                await withTaskGroup(of: (String, Data?, Double?).self) { g in
+                    for s in next {
+                        g.addTask {
+                            let peek = StreamPeek()
+                            async let picture = peek.picture(s.url, headers: headers)
+                            async let length = s.duration == nil ? peek.duration(s.url, headers: headers) : s.duration
+                            return (s.id, await picture, await length)
+                        }
+                    }
+                    for await (id, data, length) in g {
+                        if let i = data.flatMap(NSImage.init(data:)) { self.pictures[id] = i }
+                        if let length, let i = self.streams.firstIndex(where: { $0.id == id }) { self.streams[i].duration = length }
+                    }
+                }
+            }
+        }
+    }
+    func stopPeeking() { peekTask?.cancel(); peekTask = nil }
+    func picture(_ v: CaughtVideo) -> NSImage? { v.streams.lazy.compactMap { self.pictures[$0.id] }.first }
+
+    /// A playlist's length: its own pieces, or those of the first quality it lists.
+    static func length(of text: String, at base: URL, like req: URLRequest) async -> Double? {
+        if let d = CaughtStream.playlistDuration(text) { return d }
+        guard let v = CaughtStream.firstVariant(text, base: base) else { return nil }
+        var r = req; r.url = v; r.setValue(nil, forHTTPHeaderField: "Range")
+        guard let (d, _) = try? await URLSession.shared.data(for: r) else { return nil }
+        return CaughtStream.playlistDuration(String(decoding: d, as: UTF8.self))
+    }
 
     /// A request the page made, reported by the watcher script.
     func noticed(_ raw: String) {
@@ -86,8 +136,10 @@ import DigbyDownloadCore
             req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
             req.setValue(page.absoluteString, forHTTPHeaderField: "Referer")
             if kind == .stream, url.path.lowercased().hasSuffix(".m3u8") || url.query?.contains("m3u8") == true {
-                if let (d, _) = try? await URLSession.shared.data(for: req) {
-                    let info = CaughtStream.inspectPlaylist(String(decoding: d.prefix(200_000), as: UTF8.self))
+                if let (d, resp) = try? await URLSession.shared.data(for: req) {
+                    let text = String(decoding: d, as: UTF8.self)
+                    let info = CaughtStream.inspectPlaylist(String(text.prefix(200_000)))
+                    s.duration = await Self.length(of: text, at: resp.url ?? url, like: req)
                     if info.isMaster { kind = .adaptive }
                     s.kind = kind; s.maxHeight = info.maxHeight ?? s.maxHeight
                 }
@@ -125,6 +177,7 @@ import DigbyDownloadCore
                 let info = CaughtStream.inspectPlaylist(String(decoding: data.prefix(200_000), as: UTF8.self))
                 if info.isMaster { kind = .adaptive }
                 s.kind = kind; s.maxHeight = info.maxHeight
+                s.duration = await Self.length(of: String(decoding: data, as: UTF8.self), at: final, like: req)
             } else if let range = http.value(forHTTPHeaderField: "Content-Range"), let total = range.split(separator: "/").last.flatMap({ Int64($0) }) {
                 s.bytes = total
             }
@@ -233,7 +286,7 @@ struct PageCatcherView: View {
     @Environment(AppModel.self) private var model
     @Bindable var catcher: PageCatcher
     var close: () -> Void
-    /// The caught videos you've ticked.
+    /// The caught videos you've ticked (by any of their streams, since more can be caught while you choose).
     @State private var selected: Set<String> = []
 
     var body: some View {
@@ -261,6 +314,8 @@ struct PageCatcherView: View {
             tray
         }
         .frame(minWidth: 820, minHeight: 640)
+        .onAppear { if ProcessInfo.processInfo.environment["DIGBY_DL_RENDER"] == nil { catcher.startPeeking() } }
+        .onDisappear { catcher.stopPeeking() }
     }
 
     /// Shown over the page when it couldn't load, with the fix that fits.
@@ -296,10 +351,9 @@ struct PageCatcherView: View {
         }
     }
 
-    /// What was caught, best first.
-    var sortedStreams: [CaughtStream] {
-        catcher.streams.sorted { a, b in a.kind != b.kind ? a.kind < b.kind : (a.maxHeight ?? 0) > (b.maxHeight ?? 0) }
-    }
+    /// What was caught, most likely first.
+    var sortedVideos: [CaughtVideo] { PageCatcher.ranked(catcher.videos) }
+    func isTicked(_ v: CaughtVideo) -> Bool { v.streams.contains { selected.contains($0.id) } }
 
     /// Step 1 is always "play the video"; what was caught appears below it to tick (one or several). Reading the
     /// page again with this window's sign-in is the fallback, at the bottom, for when nothing gets caught.
@@ -333,59 +387,66 @@ struct PageCatcherView: View {
     }
 
     var caughtList: some View {
-        let streams = sortedStreams
+        let videos = sortedVideos, ticked = videos.filter(isTicked)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                SectionLabel("Caught on this page: tick one or more", systemImage: "scope")
+                SectionLabel(videos.count == 1 ? "Caught on this page" : "\(videos.count) videos caught on this page", systemImage: "scope")
                 Spacer(minLength: 8)
-                Text("Keep playing, or play other videos, to catch more.").font(.caption).foregroundStyle(.secondary)
+                Text("Keep playing or scrolling to catch more.").font(.caption).foregroundStyle(.secondary)
             }
             ScrollView {
-                VStack(spacing: 2) {
-                    ForEach(streams) { s in caughtRow(s) }
-                }
+                VStack(spacing: 2) { ForEach(videos) { v in caughtRow(v, best: v.id == videos.first?.id) } }
             }
-            .frame(maxHeight: streams.count > 4 ? 220 : nil)
-            .fixedSize(horizontal: false, vertical: streams.count <= 4)
+            .frame(maxHeight: videos.count > 3 ? 220 : nil)
+            .fixedSize(horizontal: false, vertical: videos.count <= 3)
             HStack(spacing: 10) {
-                Text(selected.isEmpty ? "Tick the videos you want." : "Each ticked video opens as its own tab in New Download, where you choose the quality.")
+                Text(videos.count > 1 ? "Download All starts every video at once with your usual settings. To choose the quality yourself, tick the ones you want."
+                                      : "Download Now uses your usual settings. Choose Quality shows every option first.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                if streams.count > 1 {
-                    Button(selected.count == streams.count ? "Untick All" : "Tick All") {
-                        selected = selected.count == streams.count ? [] : Set(streams.map(\.id))
+                if videos.count > 1 {
+                    Button(ticked.count == videos.count ? "Untick All" : "Tick All") {
+                        selected = ticked.count == videos.count ? [] : Set(videos.map(\.id))
                     }
                     .buttonStyle(QuietButtonStyle(tint: .secondary))
                 }
-                Button(selected.count > 1 ? "Use \(selected.count) Videos" : "Use This Video") { useSelected() }
+                Button(ticked.count > 1 ? "Choose Quality for \(ticked.count)…" : "Choose Quality…") { useSelected() }
+                    .buttonStyle(QuietButtonStyle())
+                    .disabled(ticked.isEmpty)
+                    .help("Each ticked video opens as its own tab in New Download")
+                Button(videos.count > 1 ? "Download All \(videos.count)" : "Download Now") { downloadAll() }
                     .buttonStyle(ProminentButtonStyle())
-                    .disabled(selected.isEmpty)
                     .keyboardShortcut(.defaultAction)
             }
         }
         .padding(16)
     }
 
-    func caughtRow(_ s: CaughtStream) -> some View {
-        let on = selected.contains(s.id)
+    func caughtRow(_ v: CaughtVideo, best: Bool) -> some View {
+        let on = isTicked(v)
         return Button {
-            if on { selected.remove(s.id) } else { selected.insert(s.id) }
+            if on { v.streams.forEach { selected.remove($0.id) } } else { selected.insert(v.id) }
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: on ? "checkmark.square.fill" : "square").font(.system(size: 16))
                     .foregroundStyle(on ? Brand.accent : .secondary)
-                Image(systemName: s.kind == .audio ? "waveform" : s.kind == .file ? "film" : "dot.radiowaves.left.and.right")
-                    .foregroundStyle(Brand.accent).frame(width: 22)
-                VStack(alignment: .leading, spacing: 1) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.12))
+                    if let i = catcher.picture(v) { Image(nsImage: i).resizable().scaledToFit() }
+                    else { Image(systemName: v.isAudio ? "waveform" : "film").foregroundStyle(Brand.accent) }
+                }
+                .frame(width: 80, height: 45).clipShape(RoundedRectangle(cornerRadius: 6))
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(s.label).font(.callout.weight(.semibold))
-                        if s.id == catcher.best?.id { Chip("Best guess", tint: Brand.good) }
+                        Text([v.isAudio ? "Sound" : "Video", v.duration.map { Fmt.duration($0) }].compactMap { $0 }.joined(separator: " · "))
+                            .font(.callout.weight(.semibold)).monospacedDigit()
+                        if best { Chip("Best guess", tint: Brand.good) }
                     }
-                    Text("\(s.explanation) · \(s.url.host ?? "")").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text("\(v.best.label) · \(v.best.url.host ?? "")").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8).padding(.vertical, 6)
+            .padding(.horizontal, 8).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 8).fill(on ? Brand.accent.opacity(0.08) : .clear))
             .contentShape(Rectangle())
         }
@@ -413,7 +474,7 @@ struct PageCatcherView: View {
     func usePage() {
         Task { @MainActor in
             let page = await catcher.sessionPage()
-            let fallback = catcher.streams
+            let fallback = sortedVideos.map(\.best)
             var pages: [CaughtPage] = []
             for s in fallback.prefix(3) { pages.append(await catcher.page(for: s)) }
             model.analyse(pageWithSession: page, fallback: Array(zip(fallback.prefix(3), pages)))
@@ -423,13 +484,24 @@ struct PageCatcherView: View {
 
     /// Every ticked video opens as its own tab (the best one shown first).
     func useSelected() {
-        let chosen = sortedStreams.filter { selected.contains($0.id) }
+        let chosen = sortedVideos.filter(isTicked)
         guard !chosen.isEmpty else { return }
         Task { @MainActor in
-            for (i, s) in chosen.enumerated() {
-                let page = await catcher.page(for: s)
-                model.analyse(caught: s, on: page, replacing: i == 0, label: chosen.count > 1 ? s.label : nil, focus: i == 0)
+            for (i, v) in chosen.enumerated() {
+                let page = await catcher.page(for: v.best)
+                model.analyse(caught: v.best, on: page, replacing: i == 0, label: chosen.count > 1 ? "video \(i + 1)" : nil, focus: i == 0)
             }
+            close()
+        }
+    }
+
+    /// Everything caught, straight to Downloading with your usual settings.
+    func downloadAll() {
+        let all = sortedVideos
+        Task { @MainActor in
+            var list: [(stream: CaughtStream, page: CaughtPage)] = []
+            for v in all { list.append((v.best, await catcher.page(for: v.best))) }
+            model.downloadAll(list)
             close()
         }
     }
@@ -545,17 +617,21 @@ enum PageCatcherWindow {
 /// The automatic version: the catcher runs invisibly (off-screen), starts the page's video muted, and returns
 /// what it caught. Used when the engine can't read a page, before asking the person to do anything.
 enum HiddenCatch {
-    static let nudgeScript = #"""
-    (() => {
-      document.querySelectorAll('video,audio').forEach(v => { try { v.muted = true; const p = v.play && v.play(); p && p.catch && p.catch(() => {}); } catch (e) {} });
+    /// Starts the page's main video: the one taking the most room on screen. Only when nothing has been caught after a
+    /// few tries does it start every video, since on a feed that would also catch the neighbours'.
+    static func nudgeScript(everything: Bool) -> String { "(() => { const everything = \(everything);" + #"""
+
+      const shown = v => { const r = v.getBoundingClientRect(); return Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)) * Math.max(0, r.width); };
+      const all = [...document.querySelectorAll('video,audio')].sort((a, b) => shown(b) - shown(a));
+      (everything ? all : all.slice(0, 1)).forEach(v => { try { v.muted = true; const p = v.play && v.play(); p && p.catch && p.catch(() => {}); } catch (e) {} });
       const looksLikePlay = el => /(^|\b)play(\b|$)/i.test([el.getAttribute('aria-label'), el.title, el.className && el.className.toString(), (el.textContent || '').slice(0, 20)].join(' '));
-      const cand = [...document.querySelectorAll('button,[role="button"],div[class*="play" i],span[class*="play" i]')].filter(looksLikePlay).slice(0, 2);
+      const cand = [...document.querySelectorAll('button,[role="button"],div[class*="play" i],span[class*="play" i]')].filter(looksLikePlay).slice(0, everything ? 2 : 1);
       cand.forEach(el => { try { el.click(); } catch (e) {} });
       return cand.length;
     })()
-    """#
+    """# }
 
-    @MainActor static func run(_ url: URL, timeout: TimeInterval = 25) async -> ([CaughtStream], CaughtPage)? {
+    @MainActor static func run(_ url: URL, timeout: TimeInterval = 25) async -> (streams: [CaughtStream], page: CaughtPage, videoCount: Int)? {
         let catcher = PageCatcher(url: url)
         let coordinator = CatcherWebView.Coordinator(catcher)
         let cfg = WKWebViewConfiguration()
@@ -585,19 +661,19 @@ enum HiddenCatch {
         while Date().timeIntervalSince(start) < timeout {
             try? await Task.sleep(nanoseconds: 700_000_000)
             if nudges < 5, Date().timeIntervalSince(lastNudge) > 3, Date().timeIntervalSince(start) > 2 {
-                _ = try? await web.evaluateJavaScript(nudgeScript); lastNudge = Date(); nudges += 1
+                _ = try? await web.evaluateJavaScript(nudgeScript(everything: nudges >= 2)); lastNudge = Date(); nudges += 1
             }
             if firstVideoAt == nil, catcher.streams.contains(where: { $0.kind != .audio }) { firstVideoAt = Date() }
             // Stop once a master playlist (every quality) is known, or a few seconds after the first stream once
             // every noticed playlist has been read.
             guard catcher.pending == 0 else { continue }
-            if catcher.streams.contains(where: { $0.kind == .adaptive }) { break }
+            if let t = firstVideoAt, catcher.streams.contains(where: { $0.kind == .adaptive }), Date().timeIntervalSince(t) > 1.5 { break }
             if let t = firstVideoAt, Date().timeIntervalSince(t) > 4 { break }
         }
         withExtendedLifetime(coordinator) {}
         guard !catcher.streams.isEmpty else { return nil }
         // Best first; the caller tries the next if one turns out to be sound only.
-        let ordered = catcher.streams.sorted { a, b in a.kind != b.kind ? a.kind < b.kind : (a.maxHeight ?? 0) > (b.maxHeight ?? 0) }
-        return (ordered, await catcher.page(for: ordered[0]))
+        let videos = PageCatcher.ranked(catcher.videos), ordered = videos.map(\.best)
+        return (ordered, await catcher.page(for: ordered[0]), videos.filter { !$0.isAudio }.count)
     }
 }

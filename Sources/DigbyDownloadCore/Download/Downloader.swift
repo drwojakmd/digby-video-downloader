@@ -35,6 +35,8 @@ public struct DownloadOutcome: Sendable {
     public var report: VerificationReport
     /// Anything that didn't go as planned but didn't stop the download (said plainly).
     public var warnings: [String] = []
+    /// What playing samples of the finished file showed (nothing: it plays, with sound).
+    public var healthWarnings: [String] = []
 }
 
 /// Runs one download: yt-dlp fetches (and joins) the chosen streams into a hidden work folder next to
@@ -132,6 +134,15 @@ public struct Downloader: Sendable {
                           explanation: report.problems.joined(separator: " "), retryable: true, suggestsEngineUpdate: false, detail: report.problems.joined(separator: "\n"))
         }
 
+        // 3b. Play three short samples: a file can look right and still not play.
+        let health = await HealthCheck(ffmpeg: tools.ffmpeg).run(output, duration: report.duration, hasPicture: report.videoCodec != nil, hasSound: report.audioCodec != nil)
+        if cancel.isCancelled { throw ErrorClassifier.cancelled() }
+        guard health.problems.isEmpty else {
+            Log.write("play-through failed: \(health.problems.joined(separator: "; "))")
+            throw Failure(kind: .verificationFailed, title: "The finished file doesn’t play properly",
+                          explanation: health.problems.joined(separator: " "), retryable: true, suggestsEngineUpdate: false, detail: health.problems.joined(separator: "\n"))
+        }
+
         // 4. Into place, never overwriting
         let final = FileNamer.unique(req.fileName, ext: req.plan.outputExtension, in: req.folder)
         try fm.moveItem(at: output, to: final)
@@ -149,7 +160,7 @@ public struct Downloader: Sendable {
         if req.recordSource { FinderMetadata.mark(final, source: req.media.webpageURL, summary: report.summary) }
         let bytes = ((try? fm.attributesOfItem(atPath: final.path)[.size]) as? Int64) ?? 0
         Log.write("done → \(final.path) (\(bytes) bytes): \(report.summary)")
-        return DownloadOutcome(file: final, subtitleFiles: subs, bytes: bytes, report: report, warnings: warnings)
+        return DownloadOutcome(file: final, subtitleFiles: subs, bytes: bytes, report: report, warnings: warnings + health.warnings, healthWarnings: health.warnings)
     }
 
     struct Fetched { var media: URL; var subtitles: [(file: URL, language: String, automatic: Bool)] }
@@ -179,13 +190,14 @@ public struct Downloader: Sendable {
         }
         // A caught stream goes to the engine directly, with the page's headers and cookies; otherwise the page.
         let engine = YtDlpEngine(tools: tools), url = req.media.engineURL ?? req.media.webpageURL
+        let (link, item) = YtDlpDecoder.item(url)       // one video of a post that holds several
         var refresh = false
         while true {
         let access = req.media.engineArguments.isEmpty ? engine.signInArguments(for: url, refresh: refresh) : req.media.engineArguments
-        let runArgs = args + access + ["--", url.absoluteString]
+        let runArgs = args + access + (item.map { ["--playlist-items", "\($0)"] } ?? []) + ["--", link.absoluteString]
         let tracker = ProgressTracker(expectedTotal: p.size?.bytes)
         let finalPath = LockedBox<String?>(nil)
-        let r = try await ProcessRunner.run(tools.ytdlp, runArgs, started: { cancel.attach($0) }) { line, isError in
+        let r = try await ProcessRunner.run(tools.ytdlp, runArgs, environment: p.clip == nil ? nil : SystemNetwork.ffmpegEnvironment, started: { cancel.attach($0) }) { line, isError in
             if line.hasPrefix("CDLP "), let d = line.dropFirst(5).data(using: .utf8),
                let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
                 if let e = tracker.update(j) { events(e) }

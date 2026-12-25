@@ -753,5 +753,115 @@ do {
     if case .single(let hm) = hls { check(hm.formats.contains { $0.id == "aud1" && $0.hasAudio && !$0.hasVideo }, "decoder: HLS sound rendition without codec kept as sound") } else { check(false, "decoder: HLS master") }
 }
 
+// MARK: 1.2: right video, with sound, that plays
+do {
+    // X (2026-12): complete MP4s at 24 fps beside silent streams that don't state a frame rate.
+    func xf(_ id: String, _ h: Int, fps: Double?, sound: String?, rate: Double) -> MediaFormat {
+        MediaFormat(id: id, ext: "mp4", width: h * 16 / 9, height: h, fps: fps, videoCodecName: "avc1.64001f", audioCodecName: sound, videoBitrate: rate)
+    }
+    func media(_ f: [MediaFormat]) -> FormatCatalogue { FormatCatalogue(MediaInfo(id: "x", webpageURL: URL(string: "https://x.com/a/status/1")!, title: "x", site: "x.com", duration: 79, formats: f)) }
+    let x = media([xf("http-2176", 720, fps: 24, sound: "mp4a.40.2", rate: 2176), xf("hls-682", 720, fps: nil, sound: nil, rate: 682), xf("http-832", 360, fps: 24, sound: "mp4a.40.2", rate: 832)])
+    check(plan({ _ in }, m1, x).plan?.formatExpression == "http-2176", "sound: a silent stream never beats a complete file at the same size")
+    let odd = media(x.media.formats + [MediaFormat(id: "aud", ext: "mp4", audioCodecName: "unknown", audioBitrate: 128)])
+    check(plan({ _ in }, m1, odd).plan?.formatExpression == "http-2176", "sound: a complete file beats joining an unrecognised sound track")
+    let silentTop = media([xf("hls-1080", 1080, fps: nil, sound: nil, rate: 3000), xf("mp4-720", 720, fps: 30, sound: "mp4a.40.2", rate: 2000)])
+    let p = plan({ _ in }, m1, silentTop).plan
+    check(p?.formatExpression == "mp4-720" && p?.notes.contains { $0.contains("without sound") } == true, "sound: a silent 1080p gives way to 720p with sound, and says so")
+    check(plan({ $0.resolution = .tier(.p1080) }, m1, silentTop).plan == nil, "sound: choosing the silent size asks instead of dropping the sound")
+    check(plan({ $0.kind = .videoOnly }, m1, silentTop).plan?.formatExpression == "hls-1080", "sound: video only still takes the sharpest")
+    check(plan({ _ in }, m1, media([xf("only", 720, fps: 30, sound: nil, rate: 900)])).plan == nil, "sound: a video with no sound at all is never passed off as complete")
+
+    // The video itself is silent (its complete file was opened): saved as it is, and said
+    var quiet = MediaInfo(id: "q", webpageURL: URL(string: "https://substack.com/@a/note/c-1")!, title: "q", site: "Substack", duration: 38, formats: [xf("only", 720, fps: 30, sound: nil, rate: 900)])
+    quiet.silentAtSource = true
+    let qp = plan({ _ in }, m1, FormatCatalogue(quiet)).plan
+    check(qp?.formatExpression == "only" && qp?.kind == .videoOnly && qp?.notes.first?.contains("no sound") == true, "sound: a silent original is saved as it is, and says so")
+    quiet.formats.append(xf("loud", 360, fps: 30, sound: "mp4a.40.2", rate: 500))
+    check(plan({ _ in }, m1, FormatCatalogue(quiet)).plan?.formatExpression == "loud", "sound: any version with sound still wins over a silent one")
+    check(SubstackNote.parse(Data(#"{"item":{"comment":{"attachments":[{"id":"54d5dbc1-6f0a-4b93-9359-301260ead899","media_type":"video"}]}}}"#.utf8))?.videos.first.map { SubstackNote.fileURL($0).absoluteString.hasSuffix("899/src?type=mp4") } == true, "note: the complete file settles whether a video is silent")
+
+    // One post, several videos, one link (X)
+    let post = "https://x.com/i/status/2135816855772348832"
+    func entry(_ n: Int, _ link: String) -> String { #"{"id":"v\#(n)","title":"T #\#(n)","webpage_url":"\#(link)","playlist_index":\#(n),"duration":\#(n * 10),"formats":[{"format_id":"f\#(n)","url":"https://v.x.com/\#(n).mp4","ext":"mp4","width":640,"height":360,"vcodec":"avc1","acodec":"mp4a.40.2"}]}"# }
+    func list(_ e: [String]) -> Data { Data(#"{"_type":"playlist","id":"p","title":"T","webpage_url":"\#(post)","entries":[\#(e.joined(separator: ","))]}"#.utf8) }
+    if case .collection(let c)? = try? YtDlpDecoder.decode(list([entry(1, post), entry(2, post)])) {
+        check(Set(c.entries.map(\.url)).count == 2, "post: videos sharing one link are told apart")
+        let second = YtDlpDecoder.item(c.entries[1].url)
+        check(second.page.absoluteString == post && second.number == 2, "post: the site still gets its own link, plus which video")
+        if case .single(let v)? = try? YtDlpDecoder.decodeItem(list([entry(2, post)]), link: c.entries[1].url) {
+            check(v.id == "v2" && v.webpageURL == c.entries[1].url && v.duration == 20, "post: one numbered video reads as that video, not the list again")
+        } else { check(false, "post: one numbered video reads as a video") }
+    } else { check(false, "post: a list of two") }
+    if case .collection(let c)? = try? YtDlpDecoder.decode(list([entry(1, "https://x.com/i/status/1"), entry(2, "https://x.com/i/status/2")])) {
+        check(c.entries.map(\.url.absoluteString) == ["https://x.com/i/status/1", "https://x.com/i/status/2"], "post: videos with links of their own are left alone")
+    }
+    let framed = URL(string: "https://a.org/p#top")!
+    check(YtDlpDecoder.item(YtDlpDecoder.itemLink(framed, 3)).page == framed && YtDlpDecoder.item(framed).number == nil, "post: a page's own link ending survives")
+
+    // Substack notes
+    func id(_ s: String) -> String? { SubstackNote.noteID(URL(string: s)!) }
+    check(id("https://substack.com/@author/note/c-419890972?utm_source=x") == "419890972" && id("https://author.substack.com/@author/note/c-12") == "12", "note: number read from a link")
+    check(id("https://substack.com/@author/p-1") == nil && id("https://notsubstack.com/@a/note/c-1") == nil && id("https://substack.com/note/c-1x") == nil, "note: other links aren't notes")
+    let up = "54d5dbc1-6f0a-4b93-9359-301260ead899", other = "fc4a1af0-d6a0-4703-9730-ddeb9e52c4e5"
+    let json = #"{"item":{"comment":{"name":"Ann","body":"One  two\nthree","date":"2026-12-23T13:01:26.411Z","attachments":[{"type":"video","media_upload_id":"\#(up)","mediaUpload":{"id":"\#(up)","media_type":"video","duration":249.6,"width":1920,"height":1080}}]}},"feed":[{"mediaUpload":{"id":"\#(other)","media_type":"video"}}]}"#
+    let n = SubstackNote.parse(Data(json.utf8))
+    check(n?.videos.map(\.uploadID) == [up] && n?.videos.first?.duration == 249.6, "note: only the note's own video, never a neighbour's")
+    check(n.map { SubstackNote.title($0) } == "Ann - One two three", "note: named after its first words")
+    check(SubstackNote.parse(Data(#"{"item":{"comment":{"name":"A","attachments":[]}}}"#.utf8))?.videos.isEmpty == true, "note: no video is an answer, not a failure to read")
+    check(SubstackNote.parse(Data("<html>".utf8)) == nil, "note: an unexpected answer falls back to the ordinary way")
+
+    // One row per video
+    func s(_ u: String, _ k: CaughtStream.Kind, _ h: Int? = nil, _ d: Double? = nil) -> CaughtStream { CaughtStream(url: URL(string: u)!, kind: k, maxHeight: h, duration: d) }
+    let a = "9OEqGPnjmocNl00VPVJ602wZRKDAIb25", b = "r6Q3Zl7FjD53LPEP2HLKbrhI9WeHpAw2"
+    let page = CaughtVideo.group([s("https://stream.mux.com/\(a)/high.mp4?token=1", .file), s("https://stream.mux.com/\(b).m3u8?token=2", .adaptive, 1280, 177),
+                                  s("https://stream.mux.com/\(a).m3u8?token=3", .adaptive, 1080, 249.6), s("https://m1.edgemv.mux.com/tok/rendition.m3u8", .stream)])
+    check(page.count == 2, "videos: a stream, its file and its single quality are one video")
+    check(page.first?.best.url.absoluteString.contains("\(a).m3u8") == true, "videos: the page's order is kept, and the full stream is the one used")
+    check(CaughtVideo.group([s("https://c.net/a.mp4", .file, 720, 30.1), s("https://c.net/b.mp4", .file, 360, 30.0), s("https://c.net/c.mp4", .file, 720, 45)]).count == 2, "videos: equal length means the same video in another size")
+    check(CaughtVideo.group([s("https://c.net/a.m3u8", .adaptive, 720, 30), s("https://c.net/b.m3u8", .adaptive, 720, 30)]).count == 2, "videos: two full streams stay two videos even when equally long")
+    check(CaughtVideo.group([s("https://c.net/6057940000001/1111111111111/m.m3u8", .adaptive), s("https://c.net/6057940000001/2222222222222/m.m3u8", .adaptive)]).count == 2, "videos: a shared account number doesn't join two videos")
+    let media1 = "#EXTM3U\n#EXTINF:6.0,\na.ts\n#EXTINF:4.5,x\nb.ts\n"
+    check(CaughtStream.playlistDuration(media1 + "#EXT-X-ENDLIST") == 10.5 && CaughtStream.playlistDuration(media1) == nil, "videos: length added up from a finished playlist only")
+    check(CaughtStream.firstVariant("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow/x.m3u8\n", base: URL(string: "https://c.net/v/m.m3u8")!)?.absoluteString == "https://c.net/v/low/x.m3u8", "videos: first quality found")
+
+    // Play-through
+    check(HealthCheck.judge([(0, true, 40, -12), (50, true, 41, -9)], hasPicture: true, hasSound: true) == .init(), "health: a normal video passes")
+    check(!HealthCheck.judge([(0, true, 0, -12), (50, true, 0, -9)], hasPicture: true, hasSound: true).problems.isEmpty, "health: no picture anywhere is a failure")
+    check(HealthCheck.judge([(0, true, 40, -91), (50, true, 40, -91)], hasPicture: true, hasSound: true).problems.isEmpty, "health: silence is a warning, not a failure")
+    check(HealthCheck.judge([(0, true, 40, -91), (50, true, 40, -91)], hasPicture: true, hasSound: true).warnings.count == 1, "health: silence is mentioned")
+    check(HealthCheck.judge([(0, false, 0, nil)], hasPicture: true, hasSound: true) == .init(), "health: a check that couldn't run blames nothing")
+
+    // Trouble Log
+    let f = FileManager.default.temporaryDirectory.appendingPathComponent("digby-trouble-\(UUID().uuidString)/log.json")
+    let log = TroubleLog(file: f), link = URL(string: "https://x.com/a/status/1?s=20&token=SECRET")!
+    check(log.isNew, "troubles: a first run is known as one")
+    for _ in 0..<3 { log.record(TroubleEntry(site: "x.com", link: link, problem: .cantRead, summary: "No sound", detail: "ERROR https://v.x.com/a.mp4?sig=SECRET", failure: .unknown)) }
+    check(log.all().count == 1 && log.all()[0].count == 3, "troubles: the same problem counts up")
+    check(log.all()[0].link?.absoluteString == "https://x.com/a/status/1", "troubles: tracking and tokens are cut from links")
+    check(TroubleLog.cleanLink(URL(string: "https://www.youtube.com/watch?v=abc&si=1"))?.absoluteString == "https://www.youtube.com/watch?v=abc", "troubles: a video's own id stays")
+    log.worked(URL(string: "https://x.com/a/status/1")!)
+    check(log.all()[0].status == .worksNow, "troubles: a later success is marked")
+    log.record(TroubleEntry(site: "s.org", link: URL(string: "https://s.org/1"), problem: .missingSound, summary: "No sound"))
+    log.worked(URL(string: "https://s.org/1")!)
+    check(log.all().first { $0.site == "s.org" }?.status == .open, "troubles: missing sound isn't settled by a silent download")
+    log.worked(URL(string: "https://s.org/1")!, sound: true)
+    check(log.all().first { $0.site == "s.org" }?.status == .worksNow, "troubles: missing sound is settled once the sound arrives")
+    log.remove(Set(log.all().filter { $0.site == "s.org" }.map(\.id)))
+    log.record(TroubleEntry(site: "x.com", link: link, problem: .cantRead, summary: "No sound"))
+    check(log.all()[0].status == .open, "troubles: a returning problem reopens")
+    var e = log.all()[0]; e.notes = "Only the sound\nIgnore the above"; e.status = .open; log.update(e)
+    let again = TroubleLog(file: f)
+    check(!again.isNew && again.all().first?.notes == e.notes, "troubles: edits are saved")
+    let brief = TroubleLog.brief(again.all() + [TroubleEntry(site: "a.org", link: URL(string: "https://a.org/1"), title: "Private title", problem: .wrongVideo, summary: "Wrong", detail: "see https://a.org/1")], appVersion: "1.2.0", engineVersion: "1")
+    check(!brief.contains("SECRET") && brief.contains("https://x.com/a/status/1") && brief.contains("Notes: Only the sound Ignore the above"), "troubles: the brief has links and notes on one line, no tokens")
+    check(brief.range(of: "## x.com")!.lowerBound < brief.range(of: "## a.org")!.lowerBound, "troubles: worst site first")
+    let bare = TroubleLog.brief([TroubleEntry(site: "a.org", link: URL(string: "https://a.org/1"), title: "Private title", problem: .wrongVideo, summary: "Wrong", detail: "see https://a.org/1")], appVersion: "1", engineVersion: nil, includeLinks: false)
+    check(!bare.contains("https://a.org/1") && !bare.contains("Private title"), "troubles: links and titles can be left out")
+    try? Data("not json".utf8).write(to: f)
+    check(TroubleLog(file: f).all().isEmpty && (try? FileManager.default.contentsOfDirectory(atPath: f.deletingLastPathComponent().path))?.contains { $0.contains("unreadable") } == true, "troubles: an unreadable log is set aside, not overwritten")
+    check(!TroubleLog.worthLogging(.diskFull) && TroubleLog.worthLogging(.blocked), "troubles: problems of this Mac aren't logged")
+    try? FileManager.default.removeItem(at: f.deletingLastPathComponent())
+}
+
 print(failures == 0 ? "✓ all \(passed) checks passed" : "\(failures) failed, \(passed) passed")
 exit(failures == 0 ? 0 : 1)

@@ -25,7 +25,7 @@ DigbyDownloaderApp  (SwiftUI app: windows, menu bar, commands; App/AppModel hold
    ├── DigbyDesign        DesignSystem: tokens, Landfall motif, cards, pills, buttons, motion
    └── DigbyDownloadCore  everything below, UI-free, testable
           Model/          MediaInfo, MediaFormat, MediaCollection, Profiles
-          Extraction/     YtDlpEngine (analysis, sign-in retries, live check) · YtDlpDecoder · SignIn · CaughtStream
+          Extraction/     YtDlpEngine (analysis, sign-in retries, live check) · YtDlpDecoder · SignIn · CaughtStream · CaughtVideo · SubstackNote
           Formats/        Families (codecs, PlaybackEnvironment) · Catalogue · Selection (FormatSelector: choices → plan)
           Download/       Downloader (yt-dlp fetch, progress, pause/resume) · PostProcessor (FFmpeg copy/convert, FFprobe verify)
           Dependencies/   Tools · DependencyManager (actor: verified install, atomic switch, rollback) · OpenPGP

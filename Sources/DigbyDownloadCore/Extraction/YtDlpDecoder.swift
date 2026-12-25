@@ -18,6 +18,32 @@ public enum YtDlpDecoder {
         return (root["is_live"] as? Bool) == true ? "is_live" : nil
     }
 
+    /// A post holding several videos under one link (X, for one) gives every video that same link. Each is told apart by
+    /// a link ending only Digby reads ("#digby-item-2"), so it can be read, downloaded and fetched again on its own.
+    static let itemMark = "digby-item-"
+    public static func itemLink(_ url: URL, _ n: Int) -> URL {
+        var c = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        c?.fragment = (url.fragment.map { $0 + "&" } ?? "") + itemMark + "\(n)"
+        return c?.url ?? url
+    }
+    /// The site's own link, and which of its videos is meant (nil: an ordinary link).
+    public static func item(_ url: URL) -> (page: URL, number: Int?) {
+        guard let f = url.fragment, let r = f.range(of: itemMark, options: .backwards), let n = Int(f[r.upperBound...]), n > 0,
+              var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return (url, nil) }
+        let rest = f[..<r.lowerBound]
+        c.fragment = rest.isEmpty ? nil : String(rest.hasSuffix("&") ? rest.dropLast() : rest)
+        return (c.url ?? url, n)
+    }
+    /// The engine's answer when asked for one numbered video of a post: that video, under the link that names it.
+    public static func decodeItem(_ data: Data, link: URL) throws -> AnalysisResult {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let e = root["entries"] as? [Any] else { return try decode(data) }
+        let entries = e.compactMap { $0 as? [String: Any] }
+        guard entries.count == 1, entries[0]["formats"] != nil else { return try decode(data) }
+        var m = try media(entries[0])
+        m.webpageURL = link
+        return .single(m)
+    }
+
     public static func decode(_ data: Data) throws -> AnalysisResult {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw Failure(description: "The engine returned something that isn’t media information")
@@ -30,9 +56,14 @@ public enum YtDlpDecoder {
     }
 
     static func collection(_ d: [String: Any]) -> MediaCollection {
-        let entries = (d["entries"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.enumerated().compactMap { i, e -> MediaCollection.Entry? in
-            let urlString = (e["webpage_url"] as? String) ?? (e["url"] as? String) ?? (e["original_url"] as? String)
-            guard let s = urlString, let url = URL(string: s), url.scheme?.hasPrefix("http") == true else { return nil }
+        let raw = (d["entries"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+        func link(_ e: [String: Any]) -> String? { (e["webpage_url"] as? String) ?? (e["url"] as? String) ?? (e["original_url"] as? String) }
+        let uses = Dictionary(raw.compactMap(link).map { ($0, 1) }, uniquingKeysWith: +)
+        let own = Set([d["webpage_url"], d["original_url"]].compactMap { $0 as? String })
+        let entries = raw.enumerated().compactMap { i, e -> MediaCollection.Entry? in
+            guard let s = link(e), var url = URL(string: s), url.scheme?.hasPrefix("http") == true else { return nil }
+            // A video read in full whose link is really the whole post's: the link alone would open the list again.
+            if e["formats"] != nil, uses[s] ?? 0 > 1 || own.contains(s) { url = itemLink(url, int(e["playlist_index"]) ?? i + 1) }
             let thumb = (e["thumbnail"] as? String) ?? ((e["thumbnails"] as? [[String: Any]])?.last?["url"] as? String)
             return .init(id: (e["id"] as? String) ?? "\(i)", title: (e["title"] as? String) ?? "Video \(i + 1)", url: url, duration: num(e["duration"]),
                          thumbnail: thumb.flatMap(URL.init(string:)))

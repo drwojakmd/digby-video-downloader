@@ -170,6 +170,34 @@ public enum SelectionResult: Sendable, Hashable {
 public enum FormatSelector {
 
     public static func select(_ c: FormatCatalogue, _ ch: Choices, playback: PlaybackEnvironment) -> SelectionResult {
+        // The video itself has no sound (checked in the site's own complete file): save it as it is, and say so.
+        if ch.kind == .videoAndAudio, c.media.silentAtSource, c.audio.isEmpty, !c.video.contains(where: \.hasAudio) {
+            let r = select(c, with(ch) { $0.kind = .videoOnly }, playback: playback)
+            guard case .ready(var p) = r else { return r }
+            p.notes.insert("This video has no sound on \(c.media.site) either: Digby checked the original file. It’s saved as it is.", at: 0)
+            return .ready(p)
+        }
+        // Video with sound, from a site whose sound comes only inside some of its video files (X, for one): choose among
+        // those, never a silent version that happens to rank higher.
+        if ch.kind == .videoAndAudio, ch.manualVideoID == nil, ch.manualAudioID == nil,
+           !c.audio.contains(where: { $0.audioCodec != .other }) {
+            let complete = c.video.filter { $0.hasAudio && $0.audioCodec != .other }
+            if !complete.isEmpty, complete.count < c.video.count || !c.audio.isEmpty {
+                var m = c.media; m.formats = complete
+                let withSound = FormatCatalogue(m)
+                if case .ready(var p) = select(withSound, ch, playback: playback) {
+                    if case .best = ch.resolution, let top = c.tiers.first, let got = p.video?.tier, got < top, withSound.tiers.first != top {
+                        p.notes.insert("\(top.name) comes without sound on this site, so Digby chose \(got.name), the sharpest version with sound.", at: 0)
+                    }
+                    return .ready(p)
+                }
+                if c.audio.isEmpty, case .tier(let t) = ch.resolution, c.tiers.contains(t), !withSound.tiers.contains(t) {
+                    return .unsatisfiable(reason: "\(t.name) comes without sound on this site.",
+                                          alternatives: nearest(withSound.tiers, to: t).map { tt in Alternative(label: "Use \(tt.name), with sound", choices: with(ch) { $0.resolution = .tier(tt) }) }
+                                              + [Alternative(label: "Download the video only", choices: with(ch) { $0.kind = .videoOnly })])
+                }
+            }
+        }
         var notes: [String] = []
         var video: MediaFormat?
         var audio: MediaFormat?

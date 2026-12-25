@@ -53,6 +53,14 @@ enum DebugRender {
                     default: print("e2e: ended as \(i.state)")
                     }
                 }
+                if let h = m.history.first { print("e2e: right video? \(h.details?.match.map { "\($0.answer.rawValue): \($0.reason)" } ?? "certain")") }
+                for t in m.troubles { print("e2e: trouble \(t.site) \(t.problem.rawValue) ×\(t.count): \(t.summary)") }
+                if env["DIGBY_DL_E2E_ANSWER"] == "no", let h = m.history.first {      // "No, Find the Right One"
+                    m.answerMatch(h, right: false)
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    print("e2e: said no → \(m.history.first?.details?.match?.answer.rawValue ?? "-"), \(m.toConfirm.count) left to check, windows: \(NSApp.windows.filter(\.isVisible).map(\.title))")
+                    for t in m.troubles { print("e2e: trouble \(t.site) \(t.problem.rawValue) ×\(t.count) \(t.status.rawValue)") }
+                }
                 if let h = m.history.first { print("e2e: history \(h.succeeded ? "✓" : "✗") \(h.title) | \(h.detail)") }
             }
             if case .failed(_, let d) = m.composer { print("e2e: FAILED \(d.title) — \(d.failure?.detail.prefix(200) ?? "")") }
@@ -78,6 +86,17 @@ enum DebugRender {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             save(w, to: "\(dir)/1-catcher.png")
             print("catch: \(c.streams.map { "\($0.kind) \($0.label) \($0.url.host ?? "")" })")
+            if env["DIGBY_DL_CATCH_MODE"] == "all" {      // Download All, waiting for the pictures and lengths first
+                for _ in 0..<40 where c.videos.contains(where: { !$0.isAudio && c.picture($0) == nil }) { try? await Task.sleep(nanoseconds: 500_000_000) }
+                save(w, to: "\(dir)/1-catcher.png")
+                for v in c.videos { print("catch: video \(v.duration.map { Fmt.duration($0) } ?? "?") \(v.best.label) from \(v.streams.count) streams, picture \(c.picture(v) != nil)") }
+                var list: [(stream: CaughtStream, page: CaughtPage)] = []
+                for v in c.videos { list.append((v.best, await c.page(for: v.best))) }
+                m.downloadAll(list); w.close()
+                while m.leaves.contains(where: { $0.isActive || $0.state == .waiting }) { try? await Task.sleep(nanoseconds: 500_000_000) }
+                for h in m.history { print("catch: \(h.succeeded ? "✓" : "✗") \(h.title) | \(h.detail) | \(h.details?.verified ?? "")") }
+                print("catch: done"); NSApp.terminate(nil); return
+            }
             if env["DIGBY_DL_CATCH_MODE"] == "page" {
                 print("catch: using Download from This Page")
                 m.analyse(pageWithSession: await c.sessionPage(), fallback: []); w.close()
@@ -115,7 +134,7 @@ enum DebugRender {
             guard let win = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil && $0.title.contains("Digby") }) else {
                 print("render: no window"); NSApp.terminate(nil); return
             }
-            win.setContentSize(NSSize(width: env["DIGBY_DL_WIDTH"].flatMap(Double.init) ?? 1180, height: 940))
+            win.setContentSize(NSSize(width: env["DIGBY_DL_WIDTH"].flatMap(Double.init) ?? 1180, height: env["DIGBY_DL_HEIGHT"].flatMap(Double.init) ?? 940))
             for dark in [false, true] {
                 NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 for (name, setup) in states(m) where only?.contains(name) ?? true {
@@ -178,6 +197,7 @@ enum DebugRender {
                 m.composer = .failed(url, MockData.outdatedDiagnosis) }),
             ("queue", { m.engineBanner = nil; m.section = .queue }),
             ("history", { m.section = .history }),
+            ("trouble", { m.section = .trouble }),
             ("project", { m.openProject(m.projects[0]) }),
             ("trim", ready { $0.choices.resolution = .tier(.p1080); $0.choices.clip = ClipRange(start: 83, end: 166)
                 $0.choices.subtitles = SubtitleChoice(mode: .burn, languages: ["en"]); $0.choices.subtitles.translateTo = "ja"; $0.overnight = true }),
@@ -201,9 +221,10 @@ enum DebugRender {
             ("catcher-empty", AnyView(PageCatcherView(catcher: PageCatcher(url: URL(string: "about:blank")!), close: {}).environment(m).frame(width: 900, height: 700))),
             ("catcher-caught", AnyView(PageCatcherView(catcher: {
                 let c = PageCatcher(url: URL(string: "about:blank")!)
-                c.streams = [CaughtStream(url: URL(string: "https://cdn.example.com/master.m3u8")!, kind: .adaptive, maxHeight: 1080),
-                             CaughtStream(url: URL(string: "https://media.example.com/clip.mp4")!, kind: .file, maxHeight: 720, bytes: 310_000_000),
-                             CaughtStream(url: URL(string: "https://ads.example.net/promo.mp4")!, kind: .file, maxHeight: 360, bytes: 4_000_000)]
+                c.streams = [CaughtStream(url: URL(string: "https://cdn.example.com/master.m3u8")!, kind: .adaptive, maxHeight: 1080, duration: 249.6),
+                             CaughtStream(url: URL(string: "https://cdn.example.com/full.mp4")!, kind: .file, maxHeight: 720, bytes: 78_000_000, duration: 249.5),
+                             CaughtStream(url: URL(string: "https://media.example.com/clip.mp4")!, kind: .file, maxHeight: 720, bytes: 310_000_000, duration: 177),
+                             CaughtStream(url: URL(string: "https://ads.example.net/promo.mp4")!, kind: .file, maxHeight: 360, bytes: 4_000_000, duration: 15)]
                 return c }(), close: {}).environment(m).frame(width: 900, height: 700))),
             ("settings-browser", AnyView(BrowserSettings().frame(width: 680, height: 600))),
             ("watching", AnyView(WatchingView().environment(m).frame(width: 820, height: 420))),
@@ -219,6 +240,8 @@ enum DebugRender {
                 d.verified = "1920×1080 · H.264 · AAC · 12:34"; d.file = URL(fileURLWithPath: NSHomeDirectory() + "/Movies/Digby/Above the Clouds (1080p).mp4")
                 d.bytes = 581_000_000; d.completedAt = Date()
                 return d }()).environment(m))),
+            ("trouble-panel", AnyView(TroubleView().environment(m).frame(width: 900, height: 640))),
+            ("history-panel", AnyView(HistoryView().environment(m).frame(width: 900, height: 640))),
             ("sidebar", AnyView(Sidebar().environment(m).frame(width: 230, height: 420))),
             ("glossary", AnyView(GlossaryView())),
             ("about", AnyView(AboutView())),

@@ -59,8 +59,10 @@ public struct YtDlpEngine: Sendable {
 
     /// Reads a link: one video, or the list of a playlist/channel (entries listed quickly, analysed when chosen).
     public func analyse(_ url: URL, cancel: CancelToken? = nil, extraArguments: [String] = []) async throws -> AnalysisResult {
-        do { return try await analyseDirect(url, cancel: cancel, extraArguments: extraArguments) }
-        catch let f as Failure {
+        do {
+            if extraArguments.isEmpty, let note = try await analyseNote(url, cancel: cancel) { return note }
+            return try await analyseDirect(url, cancel: cancel, extraArguments: extraArguments)
+        } catch let f as Failure {
             guard extraArguments.isEmpty, cancel?.isCancelled != true else { throw f }
             // A dropped connection (common on VPNs): one quiet retry before telling anyone.
             if f.kind == .network {
@@ -95,7 +97,9 @@ public struct YtDlpEngine: Sendable {
     /// Digby's page scanner (`PageScanner`): read the page's HTML, then give the engine the best media it names.
     func scanPage(_ url: URL, cancel: CancelToken?) async throws -> AnalysisResult? {
         guard let page = await PageScanner.fetch(url), !PageScanner.redirectedHome(from: url, to: page.finalURL) else { return nil }
-        let candidates = PageScanner.scan(html: page.html, base: page.finalURL).prefix(4)
+        let scanned = PageScanner.scan(html: page.html, base: page.finalURL), candidates = scanned.prefix(4)
+        // What the page declares as its video is certain; a pick among several players is a guess, and says so.
+        let players = CaughtVideo.group(scanned.filter { $0.source == .mediaTag || $0.source == .scriptText }.compactMap { c in CaughtStream.classify(c.url).map { CaughtStream(url: c.url, kind: $0) } })
         Log.write("page scan found \(candidates.count) candidates")
         for c in candidates {
             if cancel?.isCancelled == true { throw ErrorClassifier.cancelled() }
@@ -104,6 +108,7 @@ public struct YtDlpEngine: Sendable {
             guard case .single(var m)? = try? await analyseDirect(c.url, cancel: cancel, extraArguments: extra),
                   m.formats.contains(where: { $0.hasVideo || $0.hasAudio }) else { continue }
             m.engineURL = c.url; m.engineArguments = extra; m.webpageURL = url; m.route = "page-scan"
+            if c.source == .mediaTag || c.source == .scriptText, players.count > 1 { m.doubt = "The page has \(players.count) videos, and doesn’t say which is the main one." }
             // Name it after the page it came from, not the file or the video host.
             if c.source != .embed {
                 if let t = PageScanner.title(html: page.html) { m.title = t }
@@ -118,10 +123,11 @@ public struct YtDlpEngine: Sendable {
         guard tools.available else { throw failure(.missingEngine, "The download engines aren’t installed yet", "Digby is setting them up; try again in a moment.") }
         Log.write("analyse \(url.absoluteString)")
         var refresh = false, r: ProcessResult, browserFallback: Browser? = nil
+        let (page, item) = YtDlpDecoder.item(url)       // one video of a post that holds several
         while true {
             let access = !extraArguments.isEmpty ? extraArguments
                 : browserFallback.map { ["--cookies-from-browser", $0.rawValue] } ?? signInArguments(for: url, refresh: refresh)
-            let args = baseArguments + access + ["-J", "--flat-playlist", "--", url.absoluteString]
+            let args = baseArguments + access + ["-J", "--flat-playlist"] + (item.map { ["--playlist-items", "\($0)"] } ?? []) + ["--", page.absoluteString]
             r = try await ProcessRunner.run(tools.ytdlp, args, started: { cancel?.attach($0) })
             afterRun(url)
             if r.cancelled { throw ErrorClassifier.cancelled() }
@@ -149,7 +155,7 @@ public struct YtDlpEngine: Sendable {
             Log.write("analyse: \(live), not downloadable yet")
             throw live == "is_live" ? ErrorClassifier.liveNow() : ErrorClassifier.classify(stderr: "ERROR: This live event will begin in a while")
         }
-        var result = try YtDlpDecoder.decode(Data(r.stdout.utf8))
+        var result = item == nil ? try YtDlpDecoder.decode(Data(r.stdout.utf8)) : try YtDlpDecoder.decodeItem(Data(r.stdout.utf8), link: url)
         if case .single(var m) = result {
             if browserFallback != nil { m.route = "browser-sign-in" }
             m = await FormatInspector(ffprobe: tools.ffprobe).fillUnknownCodecs(m)
@@ -183,6 +189,7 @@ public struct FormatInspector: Sendable {
             return f.hasUnknownCodec && f.streamURL?.scheme?.hasPrefix("http") == true && !(f.protocolName ?? "").contains("dash")
         }.prefix(8)
         guard !targets.isEmpty else { return m }
+        var silentFile = false      // a complete file, opened and found to hold a picture and no sound
         await withTaskGroup(of: (Int, ProbeResult?).self) { group in
             for i in targets {
                 let url = m.formats[i].streamURL!
@@ -193,6 +200,7 @@ public struct FormatInspector: Sendable {
             for await (i, r) in group {
                 guard let r else { continue }
                 var f = m.formats[i]
+                if r.video != nil, r.audio == nil, f.audioCodecName == "unknown", ["http", "https"].contains(f.protocolName ?? "") { silentFile = true }
                 f.videoCodecName = r.video
                 f.audioCodecName = r.audio
                 if let w = r.width { f.width = w }
@@ -204,11 +212,14 @@ public struct FormatInspector: Sendable {
             }
         }
         // Anything still unknown can't be promised to fit a file type; leave it out rather than guess.
+        // The site offers a complete file and even that has no sound: the video itself is silent, nothing was missed.
+        // (Before leaving anything out: a sound stream that couldn't be read means we don't know.)
+        if silentFile, !m.formats.contains(where: \.hasAudio) { m.silentAtSource = true }
         m.formats.removeAll { $0.hasUnknownCodec && $0.videoCodecName != nil && $0.width == nil }
         return m
     }
 
-    struct ProbeResult: Sendable { var video: String?; var audio: String?; var width: Int?; var height: Int?; var fps: Double?; var channels: Int?; var bitrate: Double? }
+    struct ProbeResult: Sendable { var video: String?; var audio: String?; var width: Int?; var height: Int?; var fps: Double?; var channels: Int?; var bitrate: Double?; var duration: Double? }
 
     func probe(_ url: URL, headers: [String: String] = [:]) async -> ProbeResult? {
         var handle: RunningProcess?
@@ -218,6 +229,7 @@ public struct FormatInspector: Sendable {
         guard let r = try? await ProcessRunner.run(ffprobe, ["-v", "error", "-print_format", "json", "-show_streams", "-show_format",
                                                               "-rw_timeout", "8000000"] + SystemNetwork.ffmpegNetworkOptions
                                                               + Self.headerOptions(headers) + [url.absoluteString],
+                                                    environment: SystemNetwork.ffmpegEnvironment,
                                                     started: { handle = $0 }),
               r.succeeded, let j = try? JSONSerialization.jsonObject(with: Data(r.stdout.utf8)) as? [String: Any] else { return nil }
         let streams = j["streams"] as? [[String: Any]] ?? []
@@ -230,7 +242,8 @@ public struct FormatInspector: Sendable {
         }
         let bitrate = ((j["format"] as? [String: Any])?["bit_rate"] as? String).flatMap(Double.init).map { $0 / 1000 }
         return ProbeResult(video: Self.codecTag(v), audio: Self.codecTag(a), width: v?["width"] as? Int, height: v?["height"] as? Int,
-                           fps: fps, channels: a?["channels"] as? Int, bitrate: bitrate)
+                           fps: fps, channels: a?["channels"] as? Int, bitrate: bitrate,
+                           duration: ((j["format"] as? [String: Any])?["duration"] as? String).flatMap(Double.init))
     }
 
     /// The site's expected headers for FFmpeg's HTTP reader (header names and values are sanitised to single lines).

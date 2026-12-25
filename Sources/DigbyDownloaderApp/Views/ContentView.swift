@@ -45,9 +45,12 @@ struct DetailRoot: View {
                 case .queue: QueueView()
                 case .history: HistoryView(project: model.project(model.selectedProjectID))
                 case .watching: WatchingView()
+                case .trouble: TroubleView()
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // minHeight 0: wrapping text is measured at a very narrow width first, and without this the
+            // split view believes the page is taller than the window and slides everything under the title bar.
+            .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         }
         .background(Color(nsColor: .windowBackgroundColor))
     }
@@ -86,6 +89,7 @@ struct Sidebar: View {
                 }
                 sectionRow(.history)
                 sectionRow(.watching)
+                sectionRow(.trouble)
                 Section("Projects") {
                     ForEach(model.projects) { p in ProjectRow(project: p).tag(SidebarTag.project(p.id)) }
                     Button { model.newProjectRequest = NewProjectRequest() } label: {
@@ -104,7 +108,14 @@ struct Sidebar: View {
                     HStack {
                         Label(s.title, systemImage: s.symbol)
                         Spacer()
-                        if s == .history, model.unseenDownloaded > 0 {
+                        if s == .trouble, model.openTroubles > 0 {
+                            Text("\(model.openTroubles)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        if s == .history, !model.toConfirm.isEmpty {
+                            Text("\(model.toConfirm.count) to check").font(.caption.weight(.semibold))
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(Capsule().fill(Brand.accent.opacity(0.15))).foregroundStyle(Brand.accent)
+                        } else if s == .history, model.unseenDownloaded > 0 {
                             Text("\(model.unseenDownloaded) new").font(.caption.weight(.semibold))
                                 .padding(.horizontal, 6).padding(.vertical, 1)
                                 .background(Capsule().fill(Brand.dawn.opacity(0.2))).foregroundStyle(Brand.dawn)

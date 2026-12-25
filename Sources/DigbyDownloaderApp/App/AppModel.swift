@@ -4,10 +4,10 @@ import VideoToolbox
 import DigbyDownloadCore
 
 enum SidebarSection: String, Hashable, CaseIterable {
-    case download, queue, history, watching
+    case download, queue, history, watching, trouble
     // Each video lives in one place at a time: being prepared → downloading → downloaded.
-    var title: String { switch self { case .download: "New Download"; case .queue: "Downloading"; case .history: "Downloaded"; case .watching: "Watching" } }
-    var symbol: String { switch self { case .download: "plus.circle"; case .queue: "arrow.down.circle"; case .history: "checkmark.circle"; case .watching: "bell" } }
+    var title: String { switch self { case .download: "New Download"; case .queue: "Downloading"; case .history: "Downloaded"; case .watching: "Watching"; case .trouble: "Trouble Log" } }
+    var symbol: String { switch self { case .download: "plus.circle"; case .queue: "arrow.down.circle"; case .history: "checkmark.circle"; case .watching: "bell"; case .trouble: "wrench.and.screwdriver" } }
 }
 
 /// One analysed link, with the person's current choices. Changing choices never re-analyses.
@@ -227,6 +227,7 @@ struct EngineStatus: Identifiable, Hashable {
                 }
             }
         }
+        seedTroubles()
         resumeOffer = PendingDownload.load()
         // Engines a force quit or crash left running would keep writing into the partial data.
         if AppSettings.persistent, !resumeOffer.isEmpty { Leftovers.stopOrphans(under: Paths.tools) }
@@ -328,7 +329,8 @@ struct EngineStatus: Identifiable, Hashable {
             if case .failed(let why) = item.state { failure = why }
             let note: String? = item.isActive ? "Was downloading" : item.state == .waiting ? "Was waiting its turn" : nil
             return PendingDownload(url: url, title: item.title, choices: choices, playlist: playlist, index: index, workID: item.workID, paused: paused,
-                                   folder: item.destination?.path, stoppedNote: note, failure: failure, compressAfter: item.compressAfter)
+                                   folder: item.destination?.path, stoppedNote: note, failure: failure, compressAfter: item.compressAfter,
+                                   wasCaught: item.wasCaught || item.media?.engineURL != nil && item.media?.route != "substack-note" ? true : nil)
         }
         let ids = Set(current.map(\.workID))
         return current + resumeOffer.filter { !ids.contains($0.workID) }
@@ -343,6 +345,7 @@ struct EngineStatus: Identifiable, Hashable {
             item.destination = p.folder.map { URL(fileURLWithPath: $0, isDirectory: true) }
             item.work = .unplanned(url: p.url, choices: p.choices, playlist: p.playlist, index: p.index)
             item.compressAfter = p.compressAfter
+            item.wasCaught = p.wasCaught ?? false
             queue.append(item)
         }
         let taken = Set(chosen.map(\.workID))
@@ -541,7 +544,15 @@ struct EngineStatus: Identifiable, Hashable {
     let siteStats: SiteStatsStore? = AppSettings.persistent ? SiteStatsStore() : nil
     /// Bumped on each record so the Settings table refreshes.
     var siteStatsVersion = 0
-    func recordAttempt(_ url: URL, failure: Failure?) {
+    let troubleLog: TroubleLog? = AppSettings.persistent ? TroubleLog() : nil
+    /// Bumped on each change so the Trouble Log refreshes.
+    var troubleVersion = 0
+    /// "Checking 2 of 5…", then the result, while the log's links are read again.
+    var troubleRecheck: String?
+    var mockTroubles: [TroubleEntry] = []
+    func recordAttempt(_ url: URL, failure: Failure?, problem: TroubleEntry.Problem = .cantRead, title: String? = nil, sound: Bool = false) {
+        if let f = failure { if TroubleLog.worthLogging(f.kind) { trouble(url, problem, f.title, detail: f.detail, failure: f.kind, title: title) } }
+        else { troubleLog?.worked(url, sound: sound); troubleVersion += 1 }
         guard let site = SiteStats.site(for: url), failure?.kind != .cancelled else { return }
         siteStats?.record(SiteAttempt(site: site, succeeded: failure == nil, failure: failure?.kind, engine: ytdlpVersion))
         siteStatsVersion += 1
@@ -729,7 +740,7 @@ struct EngineStatus: Identifiable, Hashable {
     /// A finished download of the same video whose file is still there (same link, or the site's video id in it).
     func alreadyDownloaded(_ m: MediaInfo) -> HistoryEntry? {
         history.first { e in
-            guard e.succeeded, let f = e.file, FileManager.default.fileExists(atPath: f.path) else { return false }
+            guard e.succeeded, e.details?.match?.answer != .wrong, let f = e.file, FileManager.default.fileExists(atPath: f.path) else { return false }
             if e.url == m.webpageURL { return true }
             // The same video under another form of link on the same site: the video id appears in both.
             return m.id.count >= 8 && SiteKey.of(e.url) == SiteKey.of(m.webpageURL) && e.url.absoluteString.contains(m.id)
@@ -745,6 +756,13 @@ struct EngineStatus: Identifiable, Hashable {
         // Your usual settings don't fit this video: start from the closest choice that works without converting
         // (said plainly; your own explicit choices, e.g. Download Again, are never changed).
         if !chosenByYou, case .unsatisfiable(let reason, let alts) = a.result(playback) {
+            // Picture without sound, or the other way round, isn't what the page shows: remember it as a problem.
+            let soundSites: Set<String> = ["soundcloud.com", "bandcamp.com", "mixcloud.com", "spotify.com", "apple.com"]
+            if a.choices.kind == .videoAndAudio, alts.contains(where: { $0.choices.kind != .videoAndAudio }), !soundSites.contains(SiteKey.of(m.webpageURL) ?? "") {
+                let none = a.catalogue.tiers.isEmpty
+                trouble(m.webpageURL, none ? .other : .missingSound, none ? "Digby found only sound here. If the page shows a video, it was missed." : "Digby found the picture but no sound.",
+                        detail: "\(a.catalogue.video.count) picture streams, \(a.catalogue.audio.count) sound streams, route \(m.route)", title: m.title)
+            }
             let works = alts.filter { FormatSelector.select(a.catalogue, $0.choices, playback: playback).plan != nil }
             if let pick = works.first(where: { !$0.choices.convertPicture }) ?? works.first {
                 a.choices = pick.choices
@@ -823,7 +841,7 @@ struct EngineStatus: Identifiable, Hashable {
                 let m = try await YtDlpEngine().analyse(caught: s, on: page, cancel: draft.token)
                 draft.state = .ready(makeAnalysis(m)); draft.title = named(m.title)
             } catch let f as Failure {
-                if f.kind != .cancelled { draft.state = .failed(page.pageURL, Diagnosis(f, engineVersion: ytdlpVersion)) }
+                if f.kind != .cancelled { draft.state = .failed(page.pageURL, Diagnosis(f, engineVersion: ytdlpVersion)); recordAttempt(page.pageURL, failure: f) }
             } catch {
                 draft.state = .failed(page.pageURL, Diagnosis(ErrorClassifier.classify(stderr: "\(error)"), engineVersion: ytdlpVersion))
             }
@@ -903,13 +921,17 @@ struct EngineStatus: Identifiable, Hashable {
         }
         guard pageCatchAnswer(url) == true, !token.isCancelled else { return false }
         draft.state = .analysing(url, step: 3)
-        guard let (streams, page) = await HiddenCatch.run(url), !token.isCancelled else { return false }
+        guard let (streams, page, videoCount) = await HiddenCatch.run(url), !token.isCancelled else { return false }
+        let doubt = videoCount > 1 ? "The page was showing \(videoCount) videos, and Digby picked the most likely one." : nil
         // The first candidate that has a picture wins; a sound-only one is kept as a last resort.
         var soundOnly: MediaInfo?
         for stream in streams.prefix(4) where !token.isCancelled {
             guard var m = try? await YtDlpEngine().analyse(caught: stream, on: page, cancel: token) else { continue }
             m.notice = "Digby couldn’t read this page directly, so it played the page and caught the video."
+                + (doubt.map { " " + $0 + " Check it’s the one you want." } ?? "")
+            m.doubt = doubt
             if FormatCatalogue(m).tiers.isEmpty { if soundOnly == nil { soundOnly = m }; continue }
+            trouble(url, .neededHelp, "Digby couldn’t read the page, so it had to play it to find the video." + (doubt.map { " " + $0 } ?? ""), title: m.title)
             nextChoices = choices
             draft.state = .ready(makeAnalysis(m)); draft.title = m.title
             return true
@@ -1015,7 +1037,7 @@ struct EngineStatus: Identifiable, Hashable {
 
     private func fail(_ item: QueueItem, _ f: Failure) {
         item.failure = f
-        if let url = workURL(item) { recordAttempt(url, failure: f) }
+        if let url = workURL(item) { recordAttempt(url, failure: f, problem: .downloadFailed, title: item.title) }
         item.state = .failed(f.title)
         if case .planned(let r)? = item.work { Downloader.discardWork(in: r.folder, id: item.workID) }
         if let url = workURL(item) {
@@ -1045,12 +1067,14 @@ struct EngineStatus: Identifiable, Hashable {
             item.size = SizeEstimate(bytes: out.bytes, isExact: true)
             item.notes += out.warnings
             item.details?.finish(out)
+            if let why = req.media.doubt { item.details?.match = MatchCheck(answer: .ask, reason: why) }
+            for w in out.healthWarnings { trouble(req.media.webpageURL, w.contains("sound") ? .missingSound : .damaged, w, title: req.media.title) }
             item.state = .done(out.file)
             addHistory(HistoryEntry(title: item.title, site: item.site, url: req.media.webpageURL, file: out.file, kind: req.plan.kind,
                                     detail: item.summary, bytes: out.bytes, succeeded: true, thumbnail: req.media.thumbnailURL, choices: item.choices,
                                     details: item.details))
             draft(showing: item)?.state = .completed(item)
-            recordAttempt(req.media.webpageURL, failure: nil)
+            recordAttempt(req.media.webpageURL, failure: nil, sound: req.media.silentAtSource || req.plan.kind == .videoAndAudio && out.healthWarnings.isEmpty)
             Notifier.finished(item.title, ok: true)
             if let c = item.compressAfter, req.plan.kind != .audioOnly { compressWithDigby(out.file, using: c) }
             finished(item)
@@ -1068,12 +1092,29 @@ struct EngineStatus: Identifiable, Hashable {
         case .planned(let r)?: return r
         case .unplanned(let url, let choices, let playlist, let index)?:
             item.phase = "Reading the page"
-            guard case .single(let m) = try await YtDlpEngine().analyse(url, cancel: item.token) else {
+            let read: AnalysisResult
+            if let c = item.caught { read = .single(try await YtDlpEngine().analyse(caught: c.stream, on: c.page, cancel: item.token)) }
+            else { read = try await YtDlpEngine().analyse(url, cancel: item.token) }
+            guard case .single(var m) = read else {
                 throw Failure(kind: .unsupportedFormat, title: "This entry is itself a playlist", explanation: "Open it on its own to choose its videos.",
                               retryable: false, suggestsEngineUpdate: false, detail: "")
             }
+            if item.caught != nil { m.title = item.title }       // "… (video 2)", so files from one page can be told apart
+            else if item.wasCaught, m.route != "substack-note" {
+                m.doubt = "It was first found by playing the page. After Digby reopened, it was read again from the page’s link."
+            }
             let cat = FormatCatalogue(m)
+            var choices = choices
             var plan = FormatSelector.select(cat, choices, playback: playback).plan
+            // Download All: a stream your usual settings don't fit takes the closest choice that works, said in the notes.
+            if plan == nil, item.caught != nil, case .unsatisfiable(_, let alts) = FormatSelector.select(cat, choices, playback: playback) {
+                let works = alts.filter { FormatSelector.select(cat, $0.choices, playback: playback).plan != nil }
+                if let pick = works.first(where: { !$0.choices.convertPicture }) ?? works.first {
+                    choices = pick.choices
+                    plan = FormatSelector.select(cat, choices, playback: playback).plan
+                    plan?.notes.insert("Your usual settings don’t fit this video, so Digby chose “\(pick.label)”.", at: 0)
+                }
+            }
             // "Highest resolution" for a playlist: this tier, or the video's best below it — said in the notes.
             if plan == nil, case .tier(let t) = choices.resolution, let lower = cat.tiers.first(where: { $0 < t }) {
                 var c = choices; c.resolution = .tier(lower)

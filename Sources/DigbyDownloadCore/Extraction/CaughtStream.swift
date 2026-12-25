@@ -14,9 +14,10 @@ public struct CaughtStream: Sendable, Hashable, Identifiable {
     public var kind: Kind
     public var maxHeight: Int?        // from a master playlist's RESOLUTION, or the playing video element
     public var bytes: Int64?          // for whole files, when the server says
+    public var duration: Double?      // seconds, once read
     public var id: String { url.absoluteString }
-    public init(url: URL, kind: Kind, maxHeight: Int? = nil, bytes: Int64? = nil) {
-        self.url = url; self.kind = kind; self.maxHeight = maxHeight; self.bytes = bytes
+    public init(url: URL, kind: Kind, maxHeight: Int? = nil, bytes: Int64? = nil, duration: Double? = nil) {
+        self.url = url; self.kind = kind; self.maxHeight = maxHeight; self.bytes = bytes; self.duration = duration
     }
 
     public var label: String {

@@ -70,6 +70,7 @@ struct PendingDownload: Codable {
     var stoppedNote: String? = nil  // "Was downloading" / "Was waiting its turn"; nil = paused by the user
     var failure: String? = nil      // the plain reason, when it had failed
     var compressAfter: CompressAfter? = nil
+    var wasCaught: Bool? = nil      // came from a page's player (2026-12)
 
     static var file: URL { Paths.home.appendingPathComponent("Unfinished downloads.json") }
     static func load() -> [PendingDownload] {
