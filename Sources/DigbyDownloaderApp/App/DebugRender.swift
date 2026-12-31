@@ -70,6 +70,28 @@ enum DebugRender {
         }
     }
 
+    /// `DIGBY_DL_QUEUE="<link> <link>"`: paste several links at once and wait for the queue. With `DIGBY_DL_QUEUE_TITLES="a|b"`:
+    /// instead, playlist downloads saved with the first link and those titles, as after reopening Digby. Real engine.
+    @MainActor static func runQueueTest(model m: AppModel) {
+        let env = ProcessInfo.processInfo.environment
+        guard let links = env["DIGBY_DL_QUEUE"] else { return }
+        Task { @MainActor in
+            while !m.enginesReady { try? await Task.sleep(nanoseconds: 300_000_000) }
+            if let titles = env["DIGBY_DL_QUEUE_TITLES"], let url = URL(string: links) {
+                for t in titles.components(separatedBy: "|") {
+                    let i = QueueItem(title: t, site: "", summary: "Continuing")
+                    i.work = .unplanned(url: url, choices: m.profileChoices(), playlist: "Saved list", index: 1)
+                    m.queue.append(i)
+                }
+                m.section = .queue; m.pump()
+            } else { m.urlText = links.replacingOccurrences(of: " ", with: "\n"); m.analyse() }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            while m.leaves.contains(where: { $0.isActive || $0.state == .waiting }) { try? await Task.sleep(nanoseconds: 500_000_000) }
+            for h in m.history { print("queue: \(h.succeeded ? "✓" : "✗") \(h.title.suffix(40)) | \(h.detail) | \(h.details?.verified ?? "") | \(h.url.absoluteString)") }
+            print("queue: done"); NSApp.terminate(nil)
+        }
+    }
+
     /// `DIGBY_DL_CATCH=<page>` + `DIGBY_DL_E2E_OUT=<dir>`: open the page in the catcher, start its video muted,
     /// catch the stream, analyse and download it with the real engine, snapshotting each stage; then quit.
     @MainActor static func runCatchTest(model m: AppModel) {
@@ -92,7 +114,13 @@ enum DebugRender {
                 for v in c.videos { print("catch: video \(v.duration.map { Fmt.duration($0) } ?? "?") \(v.best.label) from \(v.streams.count) streams, picture \(c.picture(v) != nil)") }
                 var list: [(stream: CaughtStream, page: CaughtPage)] = []
                 for v in c.videos { list.append((v.best, await c.page(for: v.best))) }
-                m.downloadAll(list); w.close()
+                // As if an earlier download had been compressed: it must not carry over (settings are put back at once).
+                let before = m.compressAfter; m.compressAfter.on = true
+                var ch = m.profileChoices()
+                if let t = env["DIGBY_DL_E2E_RES"].flatMap(Int.init).flatMap(ResolutionTier.init(rawValue:)) { ch.resolution = .tier(t) }
+                m.downloadAll(list, choices: ch)
+                print("catch: compressor installed \(m.compressorInstalled), left on before \(m.compressAfterForNew != nil), these compress: \(m.leaves.filter { $0.compressAfter != nil }.count) of \(m.leaves.count)")
+                m.compressAfter = before; w.close()
                 while m.leaves.contains(where: { $0.isActive || $0.state == .waiting }) { try? await Task.sleep(nanoseconds: 500_000_000) }
                 for h in m.history { print("catch: \(h.succeeded ? "✓" : "✗") \(h.title) | \(h.detail) | \(h.details?.verified ?? "")") }
                 print("catch: done"); NSApp.terminate(nil); return
@@ -125,6 +153,7 @@ enum DebugRender {
         let env = ProcessInfo.processInfo.environment
         runEndToEnd(model: model)
         runCatchTest(model: model)
+        runQueueTest(model: model)
         guard let dir = env["DIGBY_DL_RENDER"] else { return }
         let m = model
         let only = env["DIGBY_DL_STATES"].map { Set($0.split(separator: ",").map(String.init)) }
@@ -219,6 +248,10 @@ enum DebugRender {
             ("settings-downloads", AnyView(DownloadSettings().environment(m).frame(width: 680, height: 600))),
             ("settings-engines", AnyView(EngineSettings().environment(m).frame(width: 620, height: 520))),
             ("catcher-empty", AnyView(PageCatcherView(catcher: PageCatcher(url: URL(string: "about:blank")!), close: {}).environment(m).frame(width: 900, height: 700))),
+            ("catcher-one", AnyView(PageCatcherView(catcher: {
+                let c = PageCatcher(url: URL(string: "about:blank")!)
+                c.streams = [CaughtStream(url: URL(string: "https://cdn.example.com/master.m3u8")!, kind: .adaptive, maxHeight: 1080, duration: 249.6)]
+                return c }(), close: {}).environment(m).frame(width: 900, height: 700))),
             ("catcher-caught", AnyView(PageCatcherView(catcher: {
                 let c = PageCatcher(url: URL(string: "about:blank")!)
                 c.streams = [CaughtStream(url: URL(string: "https://cdn.example.com/master.m3u8")!, kind: .adaptive, maxHeight: 1080, duration: 249.6),

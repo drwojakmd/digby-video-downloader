@@ -151,6 +151,15 @@ public struct MediaCollection: Sendable, Hashable, Identifiable {
         let d = entries.compactMap(\.duration)
         return d.count == entries.count && !d.isEmpty ? d.reduce(0, +) : nil
     }
+    /// The one entry with this title: how a download saved before its video had a link of its own is found again.
+    /// Nil when none, or more than one, has it: never a guess.
+    public func entry(titled t: String) -> Entry? {
+        let found = entries.filter { $0.title == t }
+        return found.count == 1 ? found[0] : nil
+    }
+    /// One post holding a few videos (rather than a playlist or channel, which could hold thousands).
+    public var isOnePost: Bool { !entries.isEmpty && entries.count <= 20 && entries.allSatisfy { YtDlpDecoder.item($0.url).number != nil } }
+
     public init(id: String, title: String, uploader: String? = nil, site: String, entries: [Entry]) {
         self.id = id; self.title = title; self.uploader = uploader; self.site = site; self.entries = entries
     }

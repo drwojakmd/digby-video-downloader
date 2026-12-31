@@ -1,7 +1,20 @@
 # Implementation status
 
-_Last updated: 2026-12-23 (1.2.1, below). Earlier: 2026-11-15 — **1.1.0 ready for full testing (release fixes in Round 8 below; manual checklist in `TESTING.md`); 1.0.0: all seven phases complete.** Built, tested, packaged (DMG), committed
+_Last updated: 2026-12-23 (1.2.2, below). Earlier: 2026-11-15 — **1.1.0 ready for full testing (release fixes in Round 8 below; manual checklist in `TESTING.md`); 1.0.0: all seven phases complete.** Built, tested, packaged (DMG), committed
 locally. Not yet published (needs your go-ahead: public GitHub repository, release, website)._
+
+## 1.2.2: no unseen settings in Find the Video (2026-12-31)
+* One video: the main button (and Return) is Choose Options…, which opens the usual screen; Download Now is the quieter one.
+  Several: Download All stays the main button, but Return no longer starts it.
+* The settings a one-click download will use (size, file type, what happens afterwards) are shown beside the button and can be
+  changed there. They start from the default profile.
+* One-click downloads never compress unless that's chosen in that window. Before, "Compress with Digby" left on from an earlier
+  download applied silently, and could move the original to the Trash.
+* Verified: live page with compressing left on: 0 of 2 downloads compress, and a 480p limit was followed for both. 448 checks
+  pass (3 new). The small menus were rendered, not clicked by hand.
+* Second round from the Trouble Log: Try Again on a download saved before 1.2.1 still used the post's shared link and failed. It now
+  finds its own video by title. A post with several videos pasted among other links also failed; all its videos are now queued
+  (a playlist or channel is not: it asks to be pasted on its own). Verified with real downloads (`DIGBY_DL_QUEUE`).
 
 ## 1.2.1: first round from the Trouble Log (2026-12-25)
 | Area | State | Evidence |

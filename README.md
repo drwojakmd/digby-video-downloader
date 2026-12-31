@@ -49,7 +49,7 @@ Python, Xcode or the command line.
 Some sites block download programs, or hide their video in ways no engine understands yet. If you can watch it,
 Digby can usually still get it: choose **Find the Video on the Page** (or ⇧⌘F). The page opens in Digby's own
 browser; sign in or pass any check as you normally would, press play, and Digby catches the stream the player loads,
-then shows the usual choices. If the page has several videos, **Download All** takes every one.
+then shows the usual choices. If the page has several videos, **Download All** takes every one, with the settings shown beside the button.
 
 The **Trouble Log** in the sidebar lists every link Digby struggled with. Add your own notes, then **Copy for AI** gives
 you a ready-made to-do list for whoever improves Digby next ([how that works](Docs/IMPROVING.md)). Nothing is sent from the app.

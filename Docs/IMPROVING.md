@@ -24,5 +24,8 @@ The Trouble Log is Digby's to-do list. It fills in by itself, and nothing leaves
 ## Rounds
 | Version | Logged | Cause | Outcome |
 |---|---|---|---|
+| 1.2.2 (2026-12-31) | Reported by hand: one-click downloads in Find the Video compressed without asking | Download Now / Download All took the compression choice left on from an earlier download, with no screen to show it | Settings shown beside the button; compressing only when chosen there; Choose Options is the main button for one video |
+| 1.2.2 | X post: still "itself a playlist" in 1.2.1, now 9× | Try Again on downloads saved before 1.2.1 reused the old shared link; pasting the post among other links failed too | Both fixed. Lesson: test old saved downloads, not only new ones |
+| 1.2.2 | wcostream.tv: unsupported | Site offers TV shows without a licence | Not added; set to Ignored |
 | 1.2.1 (2026-12-25) | X post: "This entry is itself a playlist", 3× | A post with two videos gives both the same link, so each entry opened the list again | Fixed for every site that does this: each video gets a numbered link (`#digby-item-2`) |
 | 1.2.1 | 2 Substack notes: missing sound | Not a fault: the author's original files have no sound | Digby now checks the site's complete file, saves the video, says it's silent, and doesn't log it |

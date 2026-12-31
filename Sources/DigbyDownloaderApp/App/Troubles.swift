@@ -80,18 +80,20 @@ extension AppModel {
 
     // MARK: Download All from a page
 
-    /// Every video given, with your usual settings, straight to Downloading.
-    func downloadAll(_ list: [(stream: CaughtStream, page: CaughtPage)]) {
+    /// Every video given, straight to Downloading. `choices` nil: your default profile. Compresses only when asked to here,
+    /// never because an earlier download did: there's no options screen on this path to show it.
+    func downloadAll(_ list: [(stream: CaughtStream, page: CaughtPage)], choices: Choices? = nil, compress: CompressAfter? = nil) {
         guard !list.isEmpty else { return }
+        let choices = choices ?? profileChoices()
         for (i, v) in list.enumerated() {
             let base = v.page.title.map { CaughtPage.cleanTitle($0, host: v.page.pageURL.host) } ?? v.page.pageURL.host ?? "Video"
             let item = QueueItem(title: list.count > 1 ? "\(base) (video \(i + 1))" : base,
-                                 site: v.page.siteName ?? v.page.pageURL.host?.replacingOccurrences(of: "www.", with: "") ?? "", summary: "Your usual settings")
+                                 site: v.page.siteName ?? v.page.pageURL.host?.replacingOccurrences(of: "www.", with: "") ?? "", summary: "Waiting to be read")
             item.caught = v; item.wasCaught = true
-            item.work = .unplanned(url: v.page.pageURL, choices: profileChoices(), playlist: nil, index: i + 1)
+            item.work = .unplanned(url: v.page.pageURL, choices: choices, playlist: nil, index: i + 1)
             item.destination = project(currentProjectID)?.folderURL
             item.overnight = alwaysOvernight
-            item.compressAfter = compressAfterForNew
+            item.compressAfter = choices.kind != .audioOnly && compressorInstalled ? compress : nil
             // Older first in the list's order: the queue starts from its end.
             queue.insert(item, at: 0)
         }

@@ -288,6 +288,10 @@ struct PageCatcherView: View {
     var close: () -> Void
     /// The caught videos you've ticked (by any of their streams, since more can be caught while you choose).
     @State private var selected: Set<String> = []
+    /// What the one-click button will do, always shown beside it. Starts from your default profile and never compresses
+    /// unless that's chosen here: compressing left on for an earlier download must not carry over unseen.
+    @State private var direct: Choices?
+    @State private var directCompress: CompressAfter?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -400,9 +404,7 @@ struct PageCatcherView: View {
             .frame(maxHeight: videos.count > 3 ? 220 : nil)
             .fixedSize(horizontal: false, vertical: videos.count <= 3)
             HStack(spacing: 10) {
-                Text(videos.count > 1 ? "Download All starts every video at once with your usual settings. To choose the quality yourself, tick the ones you want."
-                                      : "Download Now uses your usual settings. Choose Quality shows every option first.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                directSettings(many: videos.count > 1)
                 Spacer(minLength: 8)
                 if videos.count > 1 {
                     Button(ticked.count == videos.count ? "Untick All" : "Tick All") {
@@ -410,17 +412,61 @@ struct PageCatcherView: View {
                     }
                     .buttonStyle(QuietButtonStyle(tint: .secondary))
                 }
-                Button(ticked.count > 1 ? "Choose Quality for \(ticked.count)…" : "Choose Quality…") { useSelected() }
-                    .buttonStyle(QuietButtonStyle())
-                    .disabled(ticked.isEmpty)
-                    .help("Each ticked video opens as its own tab in New Download")
-                Button(videos.count > 1 ? "Download All \(videos.count)" : "Download Now") { downloadAll() }
-                    .buttonStyle(ProminentButtonStyle())
-                    .keyboardShortcut(.defaultAction)
+                if videos.count > 1 {
+                    Button(ticked.count > 1 ? "Choose Options for \(ticked.count)…" : "Choose Options…") { useSelected() }
+                        .buttonStyle(QuietButtonStyle())
+                        .disabled(ticked.isEmpty)
+                        .help("Each ticked video opens as its own tab in New Download, with every option")
+                    // No Return key here: starting several downloads should be a deliberate click.
+                    Button("Download All \(videos.count)") { downloadAll() }
+                        .buttonStyle(ProminentButtonStyle())
+                } else {
+                    Button("Download Now") { downloadAll() }
+                        .buttonStyle(QuietButtonStyle())
+                        .help("Starts straight away with the settings shown on the left")
+                    Button("Choose Options…") { useSelected() }
+                        .buttonStyle(ProminentButtonStyle())
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(ticked.isEmpty)
+                        .help("Shows quality, format, sound, subtitles and compression before anything downloads")
+                }
             }
         }
         .padding(16)
     }
+
+    /// "Download All: Best quality · MP4 · Keep as downloaded", each part a small menu.
+    func directSettings(many: Bool) -> some View {
+        let c = direct ?? model.profileChoices()
+        func set(_ change: (inout Choices) -> Void) { var n = c; change(&n); direct = n }
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(many ? "Download All will use:" : "Download Now will use:").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                if c.kind == .audioOnly {
+                    Text("Sound only").font(.caption.weight(.medium))
+                } else {
+                    Menu(Self.name(c.resolution)) {
+                        Button(Self.name(.best)) { set { $0.resolution = .best } }
+                        ForEach([ResolutionTier.p2160, .p1080, .p720, .p480], id: \.self) { t in Button(Self.name(.tier(t))) { set { $0.resolution = .tier(t) } } }
+                    }
+                    .help("If a video doesn’t come in this size, Digby takes the closest one and says so")
+                    Menu(c.container.name) {
+                        ForEach([Container.mp4, .mkv], id: \.self) { k in Button(k.name) { set { $0.container = k } } }
+                    }
+                    Menu(directCompress.map { "Compress, " + ($0.keepOriginal ? "keep original" : "original to Trash") } ?? "Keep as downloaded") {
+                        Button("Keep as Downloaded") { directCompress = nil }
+                        Button("Compress, Keep the Original Too") { directCompress = compressing(keepOriginal: true) }
+                        Button("Compress, Original to the Trash") { directCompress = compressing(keepOriginal: false) }
+                    }
+                    .disabled(!model.compressorInstalled)
+                    .help(directCompress.map { "Digby Video Compressor: \($0.size.label). \($0.size.blurb)" } ?? "The files stay exactly as the site sent them")
+                }
+            }
+            .menuStyle(.borderlessButton).font(.caption.weight(.medium)).fixedSize()
+        }
+    }
+    static func name(_ r: ResolutionChoice) -> String { if case .tier(let t) = r { "Up to \(t.name)" } else { "Best quality" } }
+    func compressing(keepOriginal: Bool) -> CompressAfter { var c = model.compressAfter; c.on = true; c.keepOriginal = keepOriginal; return c }
 
     func caughtRow(_ v: CaughtVideo, best: Bool) -> some View {
         let on = isTicked(v)
@@ -495,13 +541,13 @@ struct PageCatcherView: View {
         }
     }
 
-    /// Everything caught, straight to Downloading with your usual settings.
+    /// Everything caught, straight to Downloading with the settings shown beside the button.
     func downloadAll() {
         let all = sortedVideos
         Task { @MainActor in
             var list: [(stream: CaughtStream, page: CaughtPage)] = []
             for v in all { list.append((v.best, await catcher.page(for: v.best))) }
-            model.downloadAll(list)
+            model.downloadAll(list, choices: direct, compress: directCompress)
             close()
         }
     }

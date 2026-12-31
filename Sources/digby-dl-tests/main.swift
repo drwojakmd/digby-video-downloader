@@ -787,6 +787,8 @@ do {
     if case .collection(let c)? = try? YtDlpDecoder.decode(list([entry(1, post), entry(2, post)])) {
         check(Set(c.entries.map(\.url)).count == 2, "post: videos sharing one link are told apart")
         let second = YtDlpDecoder.item(c.entries[1].url)
+        check(c.isOnePost && c.entry(titled: "T #2")?.url == c.entries[1].url, "post: a download saved with the old shared link finds its own video again")
+        check(c.entry(titled: "T") == nil && MediaCollection(id: "x", title: "x", site: "x", entries: [c.entries[0], c.entries[0]]).entry(titled: "T #1") == nil, "post: no match, or two, is never a guess")
         check(second.page.absoluteString == post && second.number == 2, "post: the site still gets its own link, plus which video")
         if case .single(let v)? = try? YtDlpDecoder.decodeItem(list([entry(2, post)]), link: c.entries[1].url) {
             check(v.id == "v2" && v.webpageURL == c.entries[1].url && v.duration == 20, "post: one numbered video reads as that video, not the list again")
@@ -794,6 +796,7 @@ do {
     } else { check(false, "post: a list of two") }
     if case .collection(let c)? = try? YtDlpDecoder.decode(list([entry(1, "https://x.com/i/status/1"), entry(2, "https://x.com/i/status/2")])) {
         check(c.entries.map(\.url.absoluteString) == ["https://x.com/i/status/1", "https://x.com/i/status/2"], "post: videos with links of their own are left alone")
+        check(!c.isOnePost, "post: a playlist isn't taken for one post, so pasting a channel never queues all of it")
     }
     let framed = URL(string: "https://a.org/p#top")!
     check(YtDlpDecoder.item(YtDlpDecoder.itemLink(framed, 3)).page == framed && YtDlpDecoder.item(framed).number == nil, "post: a page's own link ending survives")

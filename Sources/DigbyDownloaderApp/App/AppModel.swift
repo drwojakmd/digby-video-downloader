@@ -1092,11 +1092,34 @@ struct EngineStatus: Identifiable, Hashable {
         case .planned(let r)?: return r
         case .unplanned(let url, let choices, let playlist, let index)?:
             item.phase = "Reading the page"
-            let read: AnalysisResult
+            var read: AnalysisResult
             if let c = item.caught { read = .single(try await YtDlpEngine().analyse(caught: c.stream, on: c.page, cancel: item.token)) }
             else { read = try await YtDlpEngine().analyse(url, cancel: item.token) }
+            if case .collection(let list) = read {
+                var mine: MediaCollection.Entry?
+                if playlist != nil {
+                    // Saved before its video had a link of its own (1.2.0 and earlier): find the same video again.
+                    mine = list.entry(titled: item.title)
+                } else if list.isOnePost || list.entries.count == 1 {
+                    // A post pasted among other links: all its videos, this download being the first.
+                    mine = list.entries.first
+                    let at = queue.firstIndex { $0 === item }.map { $0 + 1 } ?? queue.count
+                    for (n, e) in list.entries.enumerated().dropFirst().reversed() where !alreadyQueued(e.url) {
+                        let extra = QueueItem(title: e.title, site: item.site, summary: "Waiting to be read")
+                        extra.work = .unplanned(url: e.url, choices: choices, playlist: nil, index: index + n)
+                        extra.destination = item.destination; extra.overnight = item.overnight; extra.compressAfter = item.compressAfter
+                        queue.insert(extra, at: at)
+                    }
+                }
+                if let mine {
+                    item.work = .unplanned(url: mine.url, choices: choices, playlist: playlist, index: index)
+                    item.title = mine.title
+                    read = try await YtDlpEngine().analyse(mine.url, cancel: item.token)
+                }
+            }
             guard case .single(var m) = read else {
-                throw Failure(kind: .unsupportedFormat, title: "This entry is itself a playlist", explanation: "Open it on its own to choose its videos.",
+                var n = 0; if case .collection(let l) = read { n = l.entries.count }
+                throw Failure(kind: .unsupportedFormat, title: "This link is a list of \(n) videos", explanation: "Paste it on its own to choose which ones you want.",
                               retryable: false, suggestsEngineUpdate: false, detail: "")
             }
             if item.caught != nil { m.title = item.title }       // "… (video 2)", so files from one page can be told apart
