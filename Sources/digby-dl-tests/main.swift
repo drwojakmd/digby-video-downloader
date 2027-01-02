@@ -801,6 +801,10 @@ do {
     let framed = URL(string: "https://a.org/p#top")!
     check(YtDlpDecoder.item(YtDlpDecoder.itemLink(framed, 3)).page == framed && YtDlpDecoder.item(framed).number == nil, "post: a page's own link ending survives")
 
+    // X's "…/video/1" names one video by itself: number 2 must still come from the whole post (1.2.2 fetched number 1).
+    check(Downloader.whichVideo(2) == ["--yes-playlist", "--playlist-items", "2"], "post: video 2 is picked from the whole post, even from a link ending /video/1")
+    check(Downloader.whichVideo(nil) == ["--no-playlist"], "post: an ordinary link never fetches a whole playlist")
+
     // Substack notes
     func id(_ s: String) -> String? { SubstackNote.noteID(URL(string: s)!) }
     check(id("https://substack.com/@author/note/c-419890972?utm_source=x") == "419890972" && id("https://author.substack.com/@author/note/c-12") == "12", "note: number read from a link")

@@ -288,6 +288,7 @@ struct SidebarDownloadRow: View {
             withAnimation(.easeOut(duration: 0.18)) { _ = model.expandedQueueIDs.insert(item.id) }
         }
         .onHover { hover = $0 }
+        .contextMenu { QueueItemMenu(item: item) }
         .help("Show this download and its details")
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)

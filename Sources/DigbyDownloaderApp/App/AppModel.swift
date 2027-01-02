@@ -1208,7 +1208,30 @@ struct EngineStatus: Identifiable, Hashable {
         for c in item.children where { if case .failed = c.state { true } else if case .cancelled = c.state { true } else { false } }() { retry(c) }
         pump()
     }
-    func remove(_ item: QueueItem) { cancel(item); queue.removeAll { $0 === item } }
+    /// Takes a download off the list, whether it stands alone or belongs to a playlist or post. Saved files stay.
+    func remove(_ item: QueueItem) {
+        (item.isPlaylist ? item.children : [item]).forEach(takeOff)
+        queue.removeAll { $0 === item }
+        for g in queue where g.children.contains(where: { $0 === item }) {
+            g.children.removeAll { $0 === item }
+            // Nothing left to do in this group: its saved videos are in Downloaded.
+            if g.children.allSatisfy({ if case .done = $0.state { true } else { false } }) { queue.removeAll { $0 === g } }
+        }
+        saveQueue()
+        pump()
+    }
+    private func takeOff(_ item: QueueItem) {
+        expandedQueueIDs.remove(item.id)
+        if case .done = item.state { return }
+        let running = item.isActive
+        cancel(item)
+        if !running, case .planned(let r)? = item.work { Downloader.discardWork(in: r.folder, id: item.workID) }
+    }
+    /// Downloads that failed or were cancelled, in playlists and posts too.
+    var stoppedForGood: [QueueItem] {
+        leaves.filter { switch $0.state { case .failed, .cancelled: true; default: false } }
+    }
+    func clearStopped() { stoppedForGood.forEach(remove) }
     /// A finished download moves from Downloading to Downloaded (its playlist group once every video is done).
     func finished(_ item: QueueItem) {
         newlyDownloaded.insert(item.id.uuidString)

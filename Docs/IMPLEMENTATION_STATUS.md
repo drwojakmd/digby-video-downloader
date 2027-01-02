@@ -1,7 +1,14 @@
 # Implementation status
 
-_Last updated: 2026-12-23 (1.2.2, below). Earlier: 2026-11-15 — **1.1.0 ready for full testing (release fixes in Round 8 below; manual checklist in `TESTING.md`); 1.0.0: all seven phases complete.** Built, tested, packaged (DMG), committed
+_Last updated: 2027-01-02 (1.2.3, below). Earlier: 2026-11-15 — **1.1.0 ready for full testing (release fixes in Round 8 below; manual checklist in `TESTING.md`); 1.0.0: all seven phases complete.** Built, tested, packaged (DMG), committed
 locally. Not yet published (needs your go-ahead: public GitHub repository, release, website)._
+
+## 1.2.3: every stopped download can be removed (2027-01-02)
+* Remove works inside playlists and posts, on cancelled downloads, and on whole groups (asks first if some are unfinished). Also by
+  right-click, in the list and the sidebar. "Clear Failed & Cancelled" replaces "Clear Cancelled" and reaches inside groups.
+* A numbered video of a post is picked from the whole post even when the link names one itself (X's `/video/1`).
+* Verified: 450 checks; `DIGBY_DL_REMOVE_CHECK=1` (22 checks on the real queue); the X post's video 2 really downloaded from its
+  `/video/1` link, 2:58 with sound, matching the site's length. Not clicked by hand: the right-click menus and the group's confirmation.
 
 ## 1.2.2: no unseen settings in Find the Video (2026-12-31)
 * One video: the main button (and Return) is Choose Options…, which opens the usual screen; Download Now is the quieter one.

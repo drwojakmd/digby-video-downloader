@@ -81,3 +81,7 @@ DMG to also check the first-launch step). Tick each one; anything that fails goe
 - [ ] Projects: new project, paste into it, files land in its folder.
 - [ ] Sign-in: your browser's sign-in for YouTube; the sign-in window inside Digby (Google).
 - [ ] Light and dark mode; the narrowest window size; VoiceOver reads the choice rows and buttons sensibly.
+
+## Removing downloads
+`DIGBY_DL_REMOVE_CHECK=1` with `DIGBY_DL_HOME=<scratch>` on the development build checks that failed, cancelled, paused and waiting
+downloads can be taken off the list, alone or inside a post, and don't return after reopening. No network; takes a second.

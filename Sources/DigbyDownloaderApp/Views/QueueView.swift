@@ -39,8 +39,9 @@ struct QueueView: View {
             }
             Spacer()
             Button("Pause All") { model.queue.forEach(model.pause) }.buttonStyle(QuietButtonStyle(tint: .secondary)).disabled(model.activeCount == 0)
-            Button("Clear Cancelled") { model.queue.removeAll { if case .cancelled = $0.state { return true }; return false } }
-                .buttonStyle(QuietButtonStyle(tint: .secondary))
+            Button("Clear Failed & Cancelled") { model.clearStopped() }
+                .buttonStyle(QuietButtonStyle(tint: .secondary)).disabled(model.stoppedForGood.isEmpty)
+                .help("Takes downloads that didn’t work or were cancelled off this list. Saved videos stay.")
         }
         .padding(.horizontal, 24).padding(.vertical, 16)
     }
@@ -100,6 +101,7 @@ struct QueueRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { toggle() }
+        .contextMenu { QueueItemMenu(item: item) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint(expanded ? "Hides the details" : "Shows the details: what the site offered, what you chose, where it goes")
@@ -166,6 +168,7 @@ struct QueueRow: View {
                 iconButton("xmark", "Remove from the list") { model.remove(item) }
             case .cancelled:
                 iconButton("arrow.clockwise", "Try again") { model.retry(item) }
+                iconButton("xmark", "Remove from the list") { model.remove(item) }
             default:
                 iconButton("pause", "Pause — keeps what has downloaded") { model.pause(item) }
                 iconButton("xmark", "Cancel this download") { model.cancel(item) }
@@ -178,12 +181,34 @@ struct QueueRow: View {
     }
 }
 
+/// Right-click on a download, here or in the sidebar.
+struct QueueItemMenu: View {
+    @Environment(AppModel.self) private var model
+    var item: QueueItem
+
+    var body: some View {
+        switch item.state {
+        case .failed, .cancelled: Button("Try Again") { model.retry(item) }
+        case .paused: Button("Resume") { model.resume(item) }
+        case .done(let url): Button("Show in Finder") { model.reveal(url) }
+        default: Button("Pause") { model.pause(item) }
+        }
+        Button(item.isActive ? "Stop and Remove from the List" : "Remove from the List") { model.remove(item) }
+    }
+}
+
 struct PlaylistGroup: View {
+    @Environment(AppModel.self) private var model
     var item: QueueItem
     @State private var expanded = true
+    @State private var asking = false
+
+    /// Still to come: removing the group stops these, so it asks first.
+    var unfinished: Int { item.children.filter { switch $0.state { case .done, .failed, .cancelled: false; default: true } }.count }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
             Button { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } label: {
                 HStack(spacing: 12) {
                     ZStack(alignment: .bottomTrailing) {
@@ -205,7 +230,16 @@ struct PlaylistGroup: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            RoundIconButton("xmark", help: "Remove this whole group from the list. Saved videos stay.") {
+                if unfinished > 0 { asking = true } else { model.remove(item) }
+            }
+            .padding(.leading, 8)
+            }
             .padding(12)
+            .confirmationDialog("Stop and remove \(unfinished) unfinished download\(unfinished == 1 ? "" : "s")?", isPresented: $asking) {
+                Button("Stop and Remove", role: .destructive) { model.remove(item) }
+                Button("Keep Downloading", role: .cancel) {}
+            } message: { Text("Videos already saved stay where they are.") }
             if expanded {
                 VStack(spacing: 0) {
                     ForEach(item.children) { c in

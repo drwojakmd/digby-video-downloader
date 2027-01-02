@@ -24,6 +24,8 @@ The Trouble Log is Digby's to-do list. It fills in by itself, and nothing leaves
 ## Rounds
 | Version | Logged | Cause | Outcome |
 |---|---|---|---|
+| 1.2.3 (2027-01-02) | Stopped downloads inside a playlist or post couldn't be removed | Remove only looked at the top of the list, so inside a group it just marked the video cancelled, and cancelled rows had no Remove button | Remove works everywhere, whole groups have one too, and Clear Failed & Cancelled reaches inside groups. Check: `DIGBY_DL_REMOVE_CHECK=1` |
+| 1.2.3 | X post, video 2: "That format is no longer offered" | The link ended in `/video/1`; told "no playlist", the engine opened video 1 when asked for 2 | A numbered video is always picked from the whole post. Lesson: try a post's `/video/1` link too |
 | 1.2.2 (2026-12-31) | Reported by hand: one-click downloads in Find the Video compressed without asking | Download Now / Download All took the compression choice left on from an earlier download, with no screen to show it | Settings shown beside the button; compressing only when chosen there; Choose Options is the main button for one video |
 | 1.2.2 | X post: still "itself a playlist" in 1.2.1, now 9× | Try Again on downloads saved before 1.2.1 reused the old shared link; pasting the post among other links failed too | Both fixed. Lesson: test old saved downloads, not only new ones |
 | 1.2.2 | wcostream.tv: unsupported | Site offers TV shows without a licence | Not added; set to Ignored |

@@ -92,6 +92,40 @@ enum DebugRender {
         }
     }
 
+    /// `DIGBY_DL_REMOVE_CHECK=1`: every kind of stopped download can be taken off the list, alone or inside a post. No network.
+    @MainActor static func runRemoveCheck(model m: AppModel) {
+        guard ProcessInfo.processInfo.environment["DIGBY_DL_REMOVE_CHECK"] != nil else { return }
+        guard ProcessInfo.processInfo.environment["DIGBY_DL_HOME"] != nil else { print("remove: set DIGBY_DL_HOME first"); exit(2) }
+        var bad = 0
+        func check(_ ok: Bool, _ what: String) { print("remove: \(ok ? "✓" : "✗") \(what)"); if !ok { bad += 1 } }
+        func item(_ s: QueueItem.State) -> QueueItem {
+            let i = QueueItem(title: "t", site: "x.com", summary: "", state: s)
+            i.work = .unplanned(url: URL(string: "https://example.org/\(i.id)")!, choices: Choices(), playlist: nil, index: 1)
+            return i
+        }
+        func group(_ c: [QueueItem]) -> QueueItem { QueueItem(title: "post", site: "x.com", summary: "", state: .waiting, children: c) }
+        let saved = QueueItem.State.done(URL(fileURLWithPath: "/nowhere/a.mp4"))
+        guard Bundle.main.bundleIdentifier == nil else { print("remove: use the development build, not the app"); exit(2) }   // its settings are the real ones
+        let usual = m.maxConcurrent; m.maxConcurrent = 0      // nothing may start
+        for (name, s) in [("failed", QueueItem.State.failed("x")), ("cancelled", .cancelled), ("paused", .paused(0.5)), ("waiting", .waiting)] {
+            let alone = item(s); m.queue = [alone]; m.remove(alone)
+            check(m.queue.isEmpty, "\(name), on its own")
+            let a = item(saved), b = item(s), g = group([a, b]); m.queue = [g]; m.remove(b)
+            check(m.queue.isEmpty, "\(name), the last one left in a post: the post goes too")
+            check(a.state == saved, "\(name): the post's saved video is untouched")
+            let c = item(s), d = item(s), h = group([c, d]); m.queue = [h]; m.remove(c)
+            check(m.queue.count == 1 && h.children.count == 1 && h.children[0] === d, "\(name), one of two: only that one goes")
+            check(!PendingDownload.load().contains { $0.workID == c.workID }, "\(name): doesn't come back after reopening")
+        }
+        let g = group([item(saved), item(.failed("x")), item(.cancelled), item(.paused(0.2))]); m.queue = [item(.failed("x")), g, item(.waiting)]
+        m.clearStopped()
+        check(m.queue.count == 2 && g.children.count == 2 && m.stoppedForGood.isEmpty, "Clear Failed & Cancelled reaches inside posts, and keeps paused and waiting ones")
+        m.remove(g)
+        check(m.queue.count == 1, "a whole post")
+        m.queue = []; m.maxConcurrent = usual
+        print(bad == 0 ? "remove: all passed" : "remove: \(bad) FAILED"); exit(bad == 0 ? 0 : 1)
+    }
+
     /// `DIGBY_DL_CATCH=<page>` + `DIGBY_DL_E2E_OUT=<dir>`: open the page in the catcher, start its video muted,
     /// catch the stream, analyse and download it with the real engine, snapshotting each stage; then quit.
     @MainActor static func runCatchTest(model m: AppModel) {
@@ -154,6 +188,7 @@ enum DebugRender {
         runEndToEnd(model: model)
         runCatchTest(model: model)
         runQueueTest(model: model)
+        runRemoveCheck(model: model)
         guard let dir = env["DIGBY_DL_RENDER"] else { return }
         let m = model
         let only = env["DIGBY_DL_STATES"].map { Set($0.split(separator: ",").map(String.init)) }

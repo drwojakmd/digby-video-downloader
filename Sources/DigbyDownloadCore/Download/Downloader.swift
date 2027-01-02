@@ -163,13 +163,19 @@ public struct Downloader: Sendable {
         return DownloadOutcome(file: final, subtitleFiles: subs, bytes: bytes, report: report, warnings: warnings + health.warnings, healthWarnings: health.warnings)
     }
 
+    /// Which of a link's videos to fetch. A link can name one video itself ("…/video/1" on X): told "no playlist", the engine
+    /// opens only that one, so asking for number 2 would get number 1. A numbered video is always picked from the whole post.
+    public static func whichVideo(_ number: Int?) -> [String] {
+        number.map { ["--yes-playlist", "--playlist-items", "\($0)"] } ?? ["--no-playlist"]
+    }
+
     struct Fetched { var media: URL; var subtitles: [(file: URL, language: String, automatic: Bool)] }
 
     func fetch(_ req: DownloadRequest, into work: URL, cancel: CancelToken, events: @escaping @Sendable (DownloadEvent) -> Void) async throws -> Fetched {
         let p = req.plan
         var args = YtDlpEngine(tools: tools).baseArguments
         args += ["--newline", "--progress", "--progress-template", "download:CDLP %(progress)j",
-                 "--print", "after_move:CDLF %(filepath)j", "--no-simulate", "--no-mtime", "--no-playlist",
+                 "--print", "after_move:CDLF %(filepath)j", "--no-simulate", "--no-mtime",
                  // Streamed videos arrive in hundreds of small pieces: fetch four at a time (polite, and several times faster).
                  "--concurrent-fragments", req.rateLimit == nil ? "4" : "1",
                  "-f", p.formatExpression, "-o", work.appendingPathComponent("media.%(ext)s").path]
@@ -194,7 +200,7 @@ public struct Downloader: Sendable {
         var refresh = false
         while true {
         let access = req.media.engineArguments.isEmpty ? engine.signInArguments(for: url, refresh: refresh) : req.media.engineArguments
-        let runArgs = args + access + (item.map { ["--playlist-items", "\($0)"] } ?? []) + ["--", link.absoluteString]
+        let runArgs = args + access + Self.whichVideo(item) + ["--", link.absoluteString]
         let tracker = ProgressTracker(expectedTotal: p.size?.bytes)
         let finalPath = LockedBox<String?>(nil)
         let r = try await ProcessRunner.run(tools.ytdlp, runArgs, environment: p.clip == nil ? nil : SystemNetwork.ffmpegEnvironment, started: { cancel.attach($0) }) { line, isError in
